@@ -136,6 +136,10 @@ bankextractall() {
 	done
 }
 
+unlock() {
+	hdparm --user-master u --security-unlock hex:D6247556436DA53833229A3DA34B633F201EB171555520346938FE3DAF6C4C9D $1
+	}
+
 case "$1" in
     list|-l)
         numlist "$2"
@@ -157,6 +161,9 @@ case "$1" in
 		;;
 	rawwrite|-we)
 		encryptedbankwrite "$2" "$3" "$4"
+		;;
+	unlock|-u)
+		unlock "$2"
 	;;
 
 	help|--h|-h)
@@ -168,6 +175,7 @@ case "$1" in
 	echo $0 -xa [HDD image] will extract all games from the HDD image.
 	echo $0 -xe [HDD image] [Bank Number] will extract the encrypted game from the image.
 	echo $0 -we [HDD image] [Bank Number] [Encrypted Disc Image] will write an encrypted game to a complete disc image.
+	echo $0 -u [HDD mount point] Unlocks the Starlight HDD when connected directly to the system.
 	exit 1
 	;;
 
