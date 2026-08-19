@@ -51,6 +51,17 @@ gameencrypt() {
         
         }
 
+gamedecrypt() {
+	local encgame=$1
+	
+	dd if="$encgame" bs=4096 conv=swab \
+	| openssl enc -d -des-ede3-ecb \
+        -K 92072A6B1C6BE373A4023E7ABA86153E1007FEE35B689BCB \
+        -nopad \
+        | dd of="$unencgame.reenc.iso" bs=4096 conv=swab status=progress
+        
+        }
+
 encryptedbankextract() {
     local hddimage="$1"
     local banknum="$2"
@@ -170,7 +181,10 @@ case "$1" in
 		encryptedbankwrite "$2" "$3" "$4"
 		;;
     gameencrypt|-genc)
-    		gameencrypt "$2"
+    	gameencrypt "$2"
+	;;
+	gamedecrypt|-gdec)
+    	gamedecrypt "$2"
 	;;
 
 	help|--h|-h)
