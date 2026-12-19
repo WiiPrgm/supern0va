@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+venv/
+screenshots/
+# disc images, dumps and keys: never commit
+*.iso
+*.wbfs
+*.img
+*.bin
+*.bank
+*.tpl
+rvthtool
+rvthtool.exe
+debug_common_key.bin

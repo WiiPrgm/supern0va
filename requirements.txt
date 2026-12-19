@@ -1,0 +1,6 @@
+PySide6>=6.5
+pyusb
+libusb-package
+cryptography      # 3DES for building banks (Write a game)
+numpy             # box art / rating images -> TPL (optional: TPL files work without it)
+Pillow            # same
