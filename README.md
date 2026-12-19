@@ -96,4 +96,4 @@ Every button calls a named action (`supern0va/actions.py`); the code behind it i
 
 ## Archive
 The shell scripts this repository held before v1.0.0 (`supern0va.sh`, `n0va_dev.sh`, `AIO`, offsets, unlock and
-decrypt examples) are in `archive/`, unchanged. Tag `archive-2026-12-18` marks the repository exactly as it was.
+decrypt examples) are in `archive/`, unchanged. Branch `archive-2026-12-18` holds the repository exactly as it was.
