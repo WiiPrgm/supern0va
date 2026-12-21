@@ -367,7 +367,7 @@ def hdd_extract(path, bank, outdir, log=print, progress=None, cancelled=None):
     return base + ".grvl"
 
 
-def write_to_board(board, bank, bank_path, title, log=print, progress=None, cancelled=None):
+def write_to_board(board, bank, bank_path, title, log=print, progress=None, cancelled=None, bypass=False):
     """Stream a prepared bank file to the board. Returns the finish status (0 = success)."""
     size = os.path.getsize(bank_path)
     if size % BLOCK:
@@ -377,21 +377,36 @@ def write_to_board(board, bank, bank_path, title, log=print, progress=None, canc
         with open(bank_path, "rb") as f:
             for _ in range(size // BLOCK):
                 yield f.read(BLOCK)
-    return write_blocks(board, bank, blocks(), size, lambda bs: title, log, progress, cancelled)
+    return write_blocks(board, bank, blocks(), size, lambda bs: title, log, progress, cancelled, bypass)
 
 
-def write_wrapped(board, bank, src, info, name, tpl1=None, tpl2=None, log=print, progress=None, cancelled=None):
+def write_wrapped(board, bank, src, info, name, tpl1=None, tpl2=None, log=print, progress=None, cancelled=None,
+                  bypass=False):
     """Write an encrypted disc that lacks its header/tail, adding them on the fly (no temporary file)."""
     hdr = wrap_header(src, info, progress, cancelled, log)
     has_tpl = tpl1 is not None or tpl2 is not None
     size = wrapped_size(info, has_tpl)
     log("[write] streaming header + encrypted disc + tail%s (%.2f GB)" % (" + TPLs" if has_tpl else "", size / 1e9))
     return write_blocks(board, bank, reblock(wrapped_chunks(src, info, hdr, tpl1, tpl2)), size,
-                        lambda bs: hdd.make_title_sector(name, bank, *bs.result(), has_tpl), log, progress, cancelled)
+                        lambda bs: hdd.make_title_sector(name, bank, *bs.result(), has_tpl), log, progress, cancelled, bypass,
+                        save_title=irvl_path(src) if bypass else None)
 
 
-def write_blocks(board, bank, blocks, size, title_of, log=print, progress=None, cancelled=None):
-    """0x13, 0x0E arm, bulk blocks, 0x0D title (title_of(BlockSummer) after the data), 0x0F finish."""
+def blank_checks(title):
+    """Title sector with the block sum (+0x4C) and block count (+0x50) zeroed: 0 = finish skips that check."""
+    t = bytearray(title)
+    t[0x4C:0x54] = bytes(8)
+    return bytes(t)
+
+
+def write_blocks(board, bank, blocks, size, title_of, log=print, progress=None, cancelled=None, bypass=False,
+                 save_title=None):
+    """0x13, 0x0E arm, bulk blocks, 0x0D title (title_of(BlockSummer) after the data), 0x0F finish.
+    bypass: send the title with block sum and count zeroed, so finish skips both checks (and the drive keeps
+    zeros there: menu 4.02 lists banks by the count, and the board picks single/dual-layer from it on mount)."""
+    real_of = title_of
+    if bypass:
+        title_of = lambda bs: blank_checks(real_of(bs))
     probe = title_of(hdd.BlockSummer())
     if probe[4] == 0:
         raise Abort("the title has no name; the board rejects that (finish status 1)")
@@ -416,7 +431,16 @@ def write_blocks(board, bank, blocks, size, title_of, log=print, progress=None, 
         if progress:
             progress((n + 1) * BLOCK, size, "write")
     title = title_of(bs)
-    log("[write] sent %d blocks; title: block sum 0x%08X, count 0x%X" % (bs.count, *struct.unpack_from("<II", title, 0x4C)))
+    if save_title:                                  # keep the real values, to restore later with Write title
+        if os.path.exists(save_title):
+            log("[write] %s exists; not overwritten" % save_title)
+        else:
+            with open(save_title, "wb") as f:
+                f.write(real_of(bs))
+            log("[write] real title sector saved to %s" % save_title)
+    log("[write] sent %d blocks (block sum 0x%08X); title: block sum 0x%08X, count 0x%X%s" % (
+        bs.count, bs.result()[0], *struct.unpack_from("<II", title, 0x4C),
+        "  (verification bypassed: both blank)" if bypass else ""))
     board.ctrl_out(0x0D, 0, 0, bytes(title[:0x100]))
     st = board.ctrl_in(0x0F, 0, 0, 1)[0]
     log("[write] finish (0x0F) -> %d: %s" % (st, FINISH.get(st, "unknown")))

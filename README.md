@@ -77,6 +77,11 @@ renumbered for the target bank. It asks you to type the bank number, then: 0x13 
 bank's title), 128 KiB blocks on bulk OUT 0x02, 0x0D title (first 256 bytes), 0x0F finish.
 Finish status: 0 written, 1 name empty, 2 block-sum mismatch, 3 not armed, 4 block-count mismatch.
 Cancel sends 0x32 (reset the write session); the bank is then left without a title.
+**Bypass verification after writing** (v1.2.0) sends the title with the block sum (+0x4C) and block count (+0x50) set
+to 0, which makes the board skip both checks at finish. The board stores the title as sent, so the zeros stay on the
+drive: menu 4.02 won't list the game (it lists banks by their count), and a dual-layer game needs its count above
+0xF000 to work. Restore them afterwards with **Write title…** (Banks page) and the game's .irvl. When the .grvl is
+built on the fly from a scrambled disc, the real title sector is saved next to it as .irvl for that.
 A scrambled disc missing its header or tail can also be written directly; the missing parts are added on the fly.
 Building a 4.4 GB bank takes a few minutes; writing takes as long as USB 2.0 allows.
 **Confirmed on hardware** (v0.6.5, unit 0895): a full bank written to bank 1 from a header-less scrambled rip.

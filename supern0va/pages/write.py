@@ -40,6 +40,11 @@ class WritePage(Page):
         self.bankfile = QLabel("–"); self.bankfile.setObjectName("Muted"); self.bankfile.setWordWrap(True)
         form.addRow("Output", self.bankfile)
         card.lay.addLayout(form)
+        self.bypass = QCheckBox("Bypass verification after writing (blank the block sum and block count)")
+        self.bypass.setToolTip("The board skips its end-of-write checks when these are 0, and stores them as 0.\n"
+                               "Menu 4.02 won't list a bank with count 0, and a dual-layer game needs its count.\n"
+                               "Restore them afterwards with Write title… and the .irvl.")
+        card.lay.addWidget(self.bypass)
         b = QHBoxLayout()
         b.addWidget(action_button("Build .grvl + .irvl", "write.build_bank", registry))
         b.addWidget(action_button("Write to board", "write.write_bank", registry, "Primary"))

@@ -417,6 +417,11 @@ def write_write_bank(win):
     if bank == 1:
         warn += "Bank 1 is the menu the Wii boots into. If what you write there doesn't boot, the unit won't reach a menu until bank 1 is rewritten.\n\n"
     tpl1, tpl2 = _art(pg) if wrap else (None, None)
+    bypass = pg.bypass.isChecked()
+    if bypass:
+        warn += ("Verification bypassed: the block sum and block count are sent as 0, so the board won't check the data, "
+                 "and the title sector keeps 0 there. Menu 4.02 won't list the game%s until you restore them with "
+                 "Write title… and the .irvl.\n\n" % (", and a dual-layer game won't work" if pg.info.get("dual") else ""))
     gb = (os.path.getsize(pg.built) if pg.built else bw.wrapped_size(pg.info, tpl1 is not None or tpl2 is not None)) / 1e9
     typed, ok = QInputDialog.getText(win, "Write to board",
                                      warn + "This overwrites bank %d with \"%s\" (%.2f GB).\nType the bank number to confirm:"
@@ -432,16 +437,19 @@ def write_write_bank(win):
         try:
             if wrap:
                 return bw.write_wrapped(brd, bank, src, info, name, tpl1, tpl2, log=job.message.emit,
-                                        progress=prog, cancelled=lambda: job.cancel)
+                                        progress=prog, cancelled=lambda: job.cancel, bypass=bypass)
             title = bw.title_for_bank_file(path, name, bank, prog)
             return bw.write_to_board(brd, bank, path, title, log=job.message.emit,
-                                     progress=prog, cancelled=lambda: job.cancel)
+                                     progress=prog, cancelled=lambda: job.cancel, bypass=bypass)
         finally:
             brd.trace = trace
 
     def done(status):
         if status == 0:
             win.log("[write] bank %d written: %s" % (bank, name))
+            if bypass:
+                win.log("[write] verification was bypassed: bank %d's block sum and count are 0 on the drive. "
+                        "To restore them, use Write title… with this game's .irvl." % bank)
         else:
             win.log("[write] the board reported a problem at finish (status %s)" % status)
         bank_refresh(win)
