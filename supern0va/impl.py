@@ -335,37 +335,57 @@ def _write_page(win):
     return next(p for p in win.pages if isinstance(p, WritePage))
 
 
+def _art(pg):
+    """(tpl1, tpl2) when the page asks for art, else (None, None)."""
+    from .backend import write as bw
+    if not pg.want_art():
+        return None, None
+    box, rating = pg.art.text().strip(), pg.rating.text().strip()
+    if not box and not rating:
+        raise RuntimeError("tick off 'Append box art' or choose a box art image / TPL")
+    return bw.load_art(box, "box"), bw.load_art(rating, "rating")
+
+
 def write_build_bank(win, then_write=False):
     from PySide6.QtWidgets import QFileDialog
     from .backend import write as bw
     pg = _write_page(win)
     src = pg.iso.text().strip()
     if not pg.info:
-        raise RuntimeError("choose a source ISO first")
-    if pg.info["kind"] == "bank":
-        win.log("[build] the source is already a bank file; nothing to build")
-        return pg.built
+        raise RuntimeError("choose a source first: " + pg.kind.text() if pg.kind.text() not in ("", "–") else "choose a source first")
     name = pg.title_edit.text().strip()
     if not name:
         raise RuntimeError("enter a title")
-    out, _ = QFileDialog.getSaveFileName(win, "Save bank file", os.path.splitext(src)[0] + ".enc.bank",
-                                         "Bank (*.bank);;All files (*)")
-    if not out:
-        return None
-    tpl1, tpl2 = bw.load_art(pg.art.text().strip(), "box"), bw.load_art(pg.rating.text().strip(), "rating")
-    bank, rvth = pg.bank.value(), pg.rvth.text().strip() or None
+    tpl1, tpl2 = _art(pg)
+    art = tpl1 is not None or tpl2 is not None
+    bank = pg.bank.value()
+    if pg.info["kind"] == "bank" and not art:
+        out = src                                     # only the .irvl is made
+    else:
+        base = os.path.splitext(src)[0]
+        if base.endswith(".enc"):
+            base = base[:-4]
+        out, _ = QFileDialog.getSaveFileName(win, "Save .grvl", base + (" (art)" if art else "") + ".grvl",
+                                             "Starlight bank (*.grvl);;All files (*)")
+        if not out:
+            return None
+        if not out.lower().endswith(".grvl"):
+            out += ".grvl"
+        if os.path.abspath(out) == os.path.abspath(src):
+            raise RuntimeError("choose a different file name: the source would be overwritten")
 
     def work(job):
-        return bw.build(src, out, name, bank, tpl1, tpl2, rvth, log=job.message.emit,
-                        progress=lambda d, t, l: job.progress.emit(d, t, "build"))
+        return bw.build(src, out, name, bank, tpl1, tpl2, log=job.message.emit,
+                        progress=lambda d, t, l: job.progress.emit(d, t, l))
 
     def done(res):
-        pg.built = out
-        pg.bankfile.setText(out)
-        win.log("[build] done: %s (+ .title.bin)" % out)
+        grvl, irvl, _ = res
+        pg.built, pg.built_art = grvl, art or bool(pg.info.get("has_tpl") and grvl == src)
+        pg.bankfile.setText("%s\n%s" % (grvl, irvl))
+        win.log("[build] done: %s + %s" % (grvl, os.path.basename(irvl)))
         if then_write:
             write_write_bank(win)
-    run_job(win, "Building bank", work, done)
+    run_job(win, "Building", work, done)
     return out
 
 
@@ -378,9 +398,11 @@ def write_write_bank(win):
     pg = _write_page(win)
     if not pg.info:
         raise RuntimeError("choose a source first")
+    want_art = pg.want_art()
     wrap = pg.info["kind"] in ("enc_disc", "enc_nopad") and not pg.built
-    if not pg.built and not wrap:
-        win.log("[write] no bank file yet: building it first")
+    ready = pg.built and (pg.built_art == want_art or (not want_art and pg.built == pg.iso.text().strip()))
+    if not wrap and not ready:
+        win.log("[write] no matching .grvl yet: building it first")
         return write_build_bank(win, then_write=True)
     bank, name = pg.bank.value(), pg.title_edit.text().strip()
     if not name:
@@ -394,19 +416,15 @@ def write_write_bank(win):
     warn = "Bank %d currently holds \"%s\".\n\n" % (bank, current) if current else "Bank %d is empty.\n\n" % bank
     if bank == 1:
         warn += "Bank 1 is the menu the Wii boots into. If what you write there doesn't boot, the unit won't reach a menu until bank 1 is rewritten.\n\n"
-    gb = (os.path.getsize(pg.built) if pg.built else bw.wrapped_size(pg.info, False)) / 1e9
+    tpl1, tpl2 = _art(pg) if wrap else (None, None)
+    gb = (os.path.getsize(pg.built) if pg.built else bw.wrapped_size(pg.info, tpl1 is not None or tpl2 is not None)) / 1e9
     typed, ok = QInputDialog.getText(win, "Write to board",
                                      warn + "This overwrites bank %d with \"%s\" (%.2f GB).\nType the bank number to confirm:"
                                      % (bank, name, gb))
     if not ok or typed.strip() != str(bank):
         win.log("[write] cancelled")
         return None
-    path = pg.built
-    src = pg.iso.text().strip()
-    info = pg.info
-    title = None if wrap else bw.title_for_bank_file(path, name, bank)
-    tpl1 = bw.load_art(pg.art.text().strip(), "box") if wrap else None
-    tpl2 = bw.load_art(pg.rating.text().strip(), "rating") if wrap else None
+    path, src, info = pg.built, pg.iso.text().strip(), pg.info
 
     def work(job):
         trace, brd.trace = brd.trace, job.message.emit
@@ -415,6 +433,7 @@ def write_write_bank(win):
             if wrap:
                 return bw.write_wrapped(brd, bank, src, info, name, tpl1, tpl2, log=job.message.emit,
                                         progress=prog, cancelled=lambda: job.cancel)
+            title = bw.title_for_bank_file(path, name, bank, prog)
             return bw.write_to_board(brd, bank, path, title, log=job.message.emit,
                                      progress=prog, cancelled=lambda: job.cancel)
         finally:
@@ -427,6 +446,40 @@ def write_write_bank(win):
             win.log("[write] the board reported a problem at finish (status %s)" % status)
         bank_refresh(win)
     run_job(win, "Writing bank %d" % bank, work, done)
+
+
+def write_hdd_extract(win):
+    from PySide6.QtWidgets import QFileDialog
+    from .backend import write as bw
+    pg = _write_page(win)
+    img = pg.hdd.text().strip()
+    banks = pg.checked_hdd_banks()
+    if not img or not pg.hdd_banks:
+        raise RuntimeError("choose an HDD image first")
+    if not banks:
+        raise RuntimeError("tick the banks to extract")
+    out = QFileDialog.getExistingDirectory(win, "Folder for the .irvl and .grvl files", os.path.dirname(img))
+    if not out:
+        return None
+    total = sum(b["length"] for b in pg.hdd_banks if b["bank"] in banks)
+    free = __import__("shutil").disk_usage(out).free
+    if free < total:
+        raise RuntimeError("not enough space: %.2f GB needed, %.2f GB free in %s" % (total / 1e9, free / 1e9, out))
+
+    def work(job):
+        made, base = [], 0
+        for n in banks:
+            ln = next(b["length"] for b in pg.hdd_banks if b["bank"] == n)
+            made.append(bw.hdd_extract(img, n, out, log=job.message.emit,
+                                       progress=lambda d, t, l, b0=base: job.progress.emit(b0 + d, total, l),
+                                       cancelled=lambda: job.cancel))
+            base += ln
+        return made
+
+    def done(made):
+        win.log("[hdd] extracted %d bank(s) to %s" % (len(made), out))
+    run_job(win, "Extracting from HDD image", work, done)
+    return out
 
 
 # ---------------------------------------------------------------- Wii (slot 0)
@@ -511,7 +564,7 @@ def bank_delete(win):
         return None
     typed, ok = QInputDialog.getText(win, "Delete bank",
         "Clear the title of bank %d \"%s\"?\n\nThe game data stays on the drive, but the bank disappears from "
-        "every list and can't be mounted. It can only be brought back with Write title… and that bank's .title.bin.\n\n"
+        "every list and can't be mounted. It can only be brought back with Write title… and that bank's .irvl.\n\n"
         "Type the bank number to confirm:" % (b["bank"], b["title"]))
     if not ok or typed.strip() != str(b["bank"]):
         win.log("[delete] cancelled")
@@ -529,13 +582,13 @@ def bank_delete(win):
 
 
 def bank_write_title(win):
-    """Write a bank's title sector from a .title.bin (0x0D + 0x5B): restore after a cancelled write or a
+    """Write a bank's title sector from a .irvl (or old .title.bin) (0x0D + 0x5B): restore after a cancelled write or a
     delete, or rename/renumber. Name and bank byte can be changed; block sum, count and flags come from the file."""
     import struct
     from PySide6.QtWidgets import QFileDialog, QInputDialog
     from .backend import hdd
     brd, dev = _board(win)
-    path, _ = QFileDialog.getOpenFileName(win, "Title sector to write", "", "Title sector (*.title.bin *.bin);;All files (*)")
+    path, _ = QFileDialog.getOpenFileName(win, "Title sector to write", "", "Title sector (*.irvl *.title.bin *.bin);;All files (*)")
     if not path:
         return None
     t = open(path, "rb").read()
@@ -579,6 +632,7 @@ def register(reg):
     reg.implement("board.dump_flash", board_dump_flash)
     reg.implement("write.build_bank", write_build_bank)
     reg.implement("write.write_bank", write_write_bank)
+    reg.implement("write.hdd_extract", write_hdd_extract)
     reg.implement("slot.mount", slot_mount)
     reg.implement("slot.unmount", slot_unmount)
     reg.implement("board.verify", board_verify)

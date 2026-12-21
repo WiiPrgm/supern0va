@@ -55,3 +55,10 @@ def art_placeholder(text="Box art (TPL1)", size=220):
     l.setFixedSize(size, size)
     l.setStyleSheet("background:#1E252E; border-radius:8px; color:#AEB6C2; font-size:12px;")
     return l
+
+
+def section(text):
+    """Bold heading inside a card."""
+    t = QLabel(text)
+    t.setObjectName("SectionTitle")
+    return t

@@ -51,8 +51,9 @@ ACTIONS = [
     Action("slot.mount", "Send to Wii (mount bank, slot 0)", "starlight_usb/slots/op04_mount_bank.py"),
     Action("slot.unmount", "Eject from Wii (unmount slot 0)", "starlight_usb/slots/op05_unmount_slot.py"),
     # writing
-    Action("write.build_bank", "Build bank from ISO", "retail2starlight.py / starlight.py build"),
-    Action("write.write_bank", "Write bank to board", "starlight_usb/flows/write_bank.py", True),
+    Action("write.build_bank", "Build .grvl + .irvl", "starlight.py build"),
+    Action("write.write_bank", "Write .grvl to board", "starlight_usb/flows/write_bank.py", True),
+    Action("write.hdd_extract", "Extract .irvl + .grvl from an HDD image", "starlight.py rawextract"),
     # menu and art
     Action("menu.open_disc", "Open menu disc", "menurepack.py ls"),
     Action("menu.edit_config", "Edit config.txt", "menurepack.py mkconfig/build"),

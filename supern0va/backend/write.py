@@ -1,11 +1,17 @@
-"""Write a game: build an encrypted bank from an ISO, then stream it to the board over USB.
+"""Write a game: build a .grvl (encrypted bank) and .irvl (title sector), extract them from an HDD image,
+and stream them to the board over USB.
 
-Build (no board needed):
-  encrypted disc, no header/tail  -> add the 0x8000 SDK header (data CRC from the decrypted disc) and the
-                                     0x18000 zero tail (also written on the fly by Write, no temp file)
-  debug-signed ISO (SES / RVT-H)  -> hdd.build_bank directly
-  retail ISO                      -> rvthtool extract --recrypt=debug, strip update partition, build_bank
-  prepared .bank file             -> used as-is (needs a title, or one is made from --name)
+File types (both exactly as stored on a Starlight drive):
+  .grvl  the bank: encrypted 0x8000 SDK header + disc + 0x18000 tail [+ box art / rating TPLs]
+  .irvl  the bank's 0x200-byte title sector from the table at the start of the drive (not encrypted)
+
+Build (no board needed). Sources must be debug-signed ("dev signed"); retail discs are refused with an
+explanation, because they have to be re-signed first (rvthtool extract --recrypt=debug, or retail2starlight.py):
+  plain debug-signed ISO           -> hdd.build_bank
+  scrambled (3DES) disc, no header -> add the SDK header (data CRC from the decrypted disc) and the tail
+  scrambled disc + header, no tail -> add the tail
+  .grvl / .bank                    -> new .irvl; with TPLs ticked, a new .grvl with the art appended (replacing any)
+HDD image: .irvl = table entry N (N * 0x200), .grvl = N's bank at 0x100000 + N * 0x118C30000, its stored length.
 Write (board unlocked, state 6), traced in build A 0056:
   0x0E arm   IN 1, wValue = bank (< bank count). Zeroes the bank's title sector, sets the write LBA.
              replies: deferred 0 = armed, 1 = bank >= bank count, 2 = bank mounted (ejected and retried), 3 = locked/not ready
@@ -13,11 +19,10 @@ Write (board unlocked, state 6), traced in build A 0056:
   0x0D       OUT 0x100: the first 256 bytes of the title sector (staging buffer 0xB758)
   0x0F finish IN 1: 0 = title written, 1 = name empty (staging byte 4 is 0), 2 = block-sum mismatch / error,
              3 = nothing armed, 4 = block-count mismatch
-Standalone equivalents: retail2starlight.py, starlight.py build, starlight_usb/flows/write_bank.py.
-NOT yet run on hardware.
+Standalone equivalents: starlight.py build/rawextract, starlight_usb/flows/write_bank.py.
 """
-import os, shutil, struct
-from . import hdd, retail
+import os, re, struct
+from . import hdd
 
 BLOCK = hdd.UNIT                      # 0x20000
 ARM = {0: "armed", 1: "bank number >= bank count", 2: "bank is mounted on the Wii (eject it first)", 3: "board locked or not ready"}
@@ -29,27 +34,56 @@ class Abort(Exception):
     pass
 
 
+RESIGN = ("This disc is retail-signed. Starlight units only boot debug-signed (dev-signed) discs, so it has to be "
+          "re-signed first, for example with GerbilSoft's rvthtool:  rvthtool extract --recrypt=debug \"%s\" debug.iso  "
+          "(retail2starlight.py in starlight_tools also removes the retail update partition). Then load the re-signed ISO.")
+
+
+def signing(view):
+    """'debug', 'retail' or 'unknown' from the game partitions' ticket issuer."""
+    try:
+        games = [p for p in view.partitions() if p["type"] == 0]
+    except Exception:
+        return "unknown", []
+    if not games:
+        return "unknown", []
+    if all("CA00000002" in p["issuer"] for p in games):
+        return "debug", games
+    if any("CA00000001" in p["issuer"] for p in games):
+        return "retail", games
+    return "unknown", games
+
+
 def inspect(path):
-    """What kind of source this is: {'kind': 'bank'|'enc_disc'|'enc_nopad'|'iso_debug'|'iso_retail', 'dual', ...}.
-    enc_disc : 3DES-encrypted disc with no 0x8000 SDK header and no 0x18000 tail (older workflows)
-    enc_nopad: encrypted SDK header + disc, but no 0x18000 tail"""
+    """What kind of source this is: {'kind': 'bank'|'enc_disc'|'enc_nopad'|'iso_debug', 'scrambled', 'sig', 'dual', ...}.
+    bank     : a .grvl (encrypted SDK header + disc + tail [+ TPLs], whole 128 KiB blocks)
+    enc_disc : scrambled (3DES) disc with no 0x8000 SDK header (the 0x18000 tail may or may not be there)
+    enc_nopad: scrambled SDK header + disc, but no 0x18000 tail
+    Retail-signed discs raise Abort(RESIGN)."""
     size = os.path.getsize(path)
     head = hdd.read_at(path, 0, 0x80)
-    enc = _encrypted_kind(path, size)
-    if enc:
-        return enc
+    info = _encrypted_kind(path, size)
+    if info:
+        info["scrambled"] = True
+        sig, _ = signing(hdd.DiscView(path, info["disc_at"], encrypted=True))
+        info["sig"] = sig
+        if sig == "retail":
+            raise Abort(RESIGN % os.path.basename(path))
+        return info
     if head[0x18:0x1C] != hdd.WII_MAGIC:
-        if size % BLOCK == 0 and size >= hdd.BANK_NO_TPL - BLOCK:
-            return {"kind": "bank", "dual": size > hdd.BANK_TPL, "id": None, "title": None, "size": size}
-        raise Abort("not a Wii disc image or a Starlight bank (%d bytes = 0x%X; plain or 3DES-encrypted .iso/.img/.bank "
-                    "only, convert WBFS/RVZ first)" % (size, size))
+        raise Abort("not a Wii disc image, a scrambled Starlight disc or a .grvl (%d bytes = 0x%X; plain or scrambled "
+                    ".iso/.img/.grvl only, convert WBFS/RVZ first)" % (size, size))
     v = hdd.DiscView(path)
-    h, parts = v.header(), v.partitions()
-    if not any(p["type"] == 0 for p in parts):
+    h = v.header()
+    sig, parts = signing(v)
+    if not parts:
         raise Abort("no game partition on this disc")
-    debug = all("CA00000002" in p["issuer"] for p in parts if p["type"] == 0)
+    if sig == "retail":
+        raise Abort(RESIGN % os.path.basename(path))
+    if sig != "debug":
+        raise Abort("can't tell how this disc is signed (game partition issuer: %s)" % ", ".join(p["issuer"] for p in parts))
     dual = size > hdd.DISC_SIZE or any(p["data_off"] + p["data_size"] > hdd.DISC_SIZE for p in parts)
-    return {"kind": "iso_debug" if debug else "iso_retail", "dual": dual, "id": h["id"], "title": h["title"],
+    return {"kind": "iso_debug", "scrambled": False, "sig": sig, "dual": dual, "id": h["id"], "title": h["title"],
             "size": size, "parts": parts}
 
 
@@ -83,7 +117,8 @@ def _encrypted_kind(path, size):
         kind = "enc_nopad"
     else:
         kind = "enc_disc"
-    return {"kind": kind, "dual": disc_len >= hdd.DL_DISC_SIZE, "size": size, "disc_at": disc_at, "pad": pad,
+    return {"kind": kind, "dual": disc_len >= hdd.DL_DISC_SIZE, "size": size,
+            "has_tpl": kind == "bank" and hdd.length_has_tpl(size), "disc_at": disc_at, "pad": pad,
             "disc_len": disc_len, "has_tail": rest != disc_len,
             "short": not full, "id": h[:6].decode("ascii", "replace"),
             "title": h[0x20:0x60].split(b"\0")[0].decode("ascii", "replace")}
@@ -164,18 +199,6 @@ def wrap_header(path, info, progress=None, cancelled=None, log=print):
     return hdd.encrypt(hdd.finalize_sdk_header(hdd.make_sdk_header(0), crc))
 
 
-def find_rvthtool(extra=None):
-    here = os.path.dirname(os.path.abspath(__file__))
-    prog = os.path.abspath(os.path.join(here, "..", ".."))      # folder with run.py
-    root = os.path.dirname(prog)
-    for c in [extra] + [os.path.join(d, n) for d in (prog, root) for n in ("rvthtool", "rvthtool.exe")] + \
-             [shutil.which("rvthtool")]:
-        if c and os.path.isfile(c) and os.access(c, os.X_OK):
-            return c
-    raise Abort("retail ISOs need rvthtool (GerbilSoft's RVT-H Tool) to re-sign them with the debug keys. "
-                "Put the rvthtool binary next to the program (or on PATH), or use a debug-signed ISO.")
-
-
 def load_art(path, kind):
     """TPL file as-is, or any image converted (kind 'box' 256x256, 'rating' 854x480)."""
     if not path:
@@ -185,72 +208,163 @@ def load_art(path, kind):
     return hdd.make_tpl_from_image(path, kind)
 
 
-def build(src, out, name, bank, tpl1=None, tpl2=None, rvthtool=None, log=print, progress=None):
-    """Make OUT (encrypted bank) and OUT.title.bin. Returns (info, title_sector)."""
+def irvl_path(grvl):
+    return os.path.splitext(grvl)[0] + ".irvl"
+
+
+def _write_irvl(grvl, title):
+    p = irvl_path(grvl)
+    with open(p, "wb") as f:
+        f.write(title)
+    return p
+
+
+def bank_body_len(info):
+    """Length of a .grvl without its TPL area (where appended art starts, before any dual-layer filler)."""
+    if info.get("short"):
+        raise Abort("box art can only be added to a full-size disc bank, not a short (menu) bank")
+    return hdd.BANK_DL if info["dual"] else hdd.BANK_NO_TPL
+
+
+def _art_chunks(info, tpl1, tpl2):
+    if info["dual"]:
+        left = hdd.DL_FILL_SIZE
+        while left:
+            n = min(left, hdd.CHUNK)
+            yield bytes(n)
+            left -= n
+    for data, sz in ((tpl1, hdd.TPL1_SIZE), (tpl2, hdd.TPL2_SIZE)):
+        data = data or b""
+        if len(data) > sz:
+            raise Abort("TPL is 0x%X bytes, slot holds 0x%X" % (len(data), sz))
+        yield hdd.encrypt(data + bytes(sz - len(data)))
+
+
+def _copy_chunks(path, off, length):
+    with open(path, "rb") as f:
+        f.seek(off)
+        left = length
+        while left:
+            d = f.read(min(hdd.CHUNK, left))
+            if not d:
+                raise Abort("%s ends early" % path)
+            left -= len(d)
+            yield d
+
+
+def _save_stream(out, chunks, total, progress, label="build"):
+    bs, done = hdd.BlockSummer(), 0
+    with open(out, "wb") as f:
+        for blk in reblock(chunks):
+            f.write(blk); bs.feed(blk); done += len(blk)
+            if progress:
+                progress(done, total, label)
+    return bs.result()
+
+
+def build(src, out, name, bank, tpl1=None, tpl2=None, log=print, progress=None):
+    """Make OUT (.grvl) and its .irvl. With tpl1/tpl2 the art is appended. Returns (grvl path, irvl path, title).
+    For a source that is already a .grvl and no art: only the .irvl is made (OUT is ignored)."""
     hdd.PROGRESS_CB = progress
     info = inspect(src)
-    iso = src
-    tmp = None
-    if info["kind"] == "bank":
-        raise Abort("source is already a bank file; use Write to board directly")
-    if info["kind"] in ("enc_disc", "enc_nopad"):
-        log("[build] encrypted disc without %s: adding them" %
-            ("header and tail" if info["kind"] == "enc_disc" else "the tail"))
-        hdr = wrap_header(src, info, progress, None, log)
-        bs = hdd.BlockSummer()
-        total = wrapped_size(info, tpl1 is not None or tpl2 is not None)
-        done = 0
-        with open(out, "wb") as f:
-            for blk in reblock(wrapped_chunks(src, info, hdr, tpl1, tpl2)):
-                f.write(blk); bs.feed(blk); done += len(blk)
-                if progress:
-                    progress(done, total, "build")
-        blocksum, count = bs.result()
-        title = hdd.make_title_sector(name, bank, blocksum, count, tpl1 is not None or tpl2 is not None)
-        with open(out + ".title.bin", "wb") as f:
-            f.write(title)
-        log("[build] %s: %d blocks (0x%X), block sum 0x%08X" % (out, count, count, blocksum))
-        return hdd.BankInfo(done, blocksum, count, None, hdd.decrypt(hdr)), title
-    if info["kind"] == "iso_retail":
-        rt = find_rvthtool(rvthtool)
-        tmp = out + ".debug.iso"
-        log("[build] retail disc: re-signing with the debug keys (%s extract --recrypt=debug)" % rt)
-        import subprocess
-        if os.path.exists(tmp):
-            os.remove(tmp)
-        r = subprocess.run([rt, "extract", "--recrypt=debug", src, tmp], capture_output=True, text=True)
-        if r.returncode != 0 or not os.path.exists(tmp):
-            raise Abort("rvthtool failed (exit %d): %s" % (r.returncode, (r.stderr or r.stdout)[-400:]))
-        full = hdd.DL_DISC_SIZE if info["dual"] else hdd.DISC_SIZE
-        if os.path.getsize(tmp) < full:
-            with open(tmp, "r+b") as f:
-                f.truncate(full)
-        kept, zeroed = retail.strip_update(tmp, info["parts"])
-        log("[build] update partition removed (%d bytes zeroed)" % zeroed)
-        iso = tmp
-    log("[build] encrypting %s into a %s bank" % (os.path.basename(iso), "dual-layer" if info["dual"] else "single-layer"))
+    art = tpl1 is not None or tpl2 is not None
     try:
-        bi = hdd.build_bank(out, iso, None, tpl1, tpl2, None, jobs=1, dual_layer=info["dual"])
+        if info["kind"] == "bank":
+            if not art:
+                title = title_for_bank_file(src, name, bank, progress)
+                p = _write_irvl(src, title)
+                log("[build] %s is already a .grvl: made %s" % (os.path.basename(src), os.path.basename(p)))
+                return src, p, title
+            body = bank_body_len(info)
+            log("[build] copying the bank%s and appending box art + rating" % (" (dropping its old TPLs)" if info["has_tpl"] else ""))
+            total = body + (hdd.DL_FILL_SIZE if info["dual"] else 0) + hdd.TPL1_SIZE + hdd.TPL2_SIZE
+
+            def chunks():
+                yield from _copy_chunks(src, 0, body)
+                yield from _art_chunks(info, tpl1, tpl2)
+            blocksum, count = _save_stream(out, chunks(), total, progress)
+        elif info["kind"] in ("enc_disc", "enc_nopad"):
+            log("[build] scrambled disc without %s: adding them" %
+                ("header and tail" if info["kind"] == "enc_disc" else "the tail"))
+            hdr = wrap_header(src, info, progress, None, log)
+            blocksum, count = _save_stream(out, wrapped_chunks(src, info, hdr, tpl1, tpl2), wrapped_size(info, art), progress)
+        else:
+            log("[build] scrambling %s into a %s bank" % (os.path.basename(src), "dual-layer" if info["dual"] else "single-layer"))
+            bi = hdd.build_bank(out, src, None, tpl1, tpl2, None, jobs=1, dual_layer=info["dual"])
+            blocksum, count = bi.blocksum, bi.count
+            log("[build] data CRC 0x%04X" % bi.data_crc)
     finally:
         hdd.PROGRESS_CB = None
-        if tmp and os.path.exists(tmp):
-            os.remove(tmp)
-    title = hdd.make_title_sector(name, bank, bi.blocksum, bi.count, hdd.length_has_tpl(bi.length))
-    with open(out + ".title.bin", "wb") as f:
-        f.write(title)
-    log("[build] %s: %d blocks (0x%X), block sum 0x%08X, data CRC 0x%04X" % (out, bi.count, bi.count, bi.blocksum, bi.data_crc))
-    return bi, title
+    title = hdd.make_title_sector(name, bank, blocksum, count, art)
+    p = _write_irvl(out, title)
+    log("[build] %s + %s: %d blocks (0x%X), block sum 0x%08X%s" % (os.path.basename(out), os.path.basename(p), count, count,
+                                                                    blocksum, ", with TPLs" if art else ""))
+    return out, p, title
 
 
-def title_for_bank_file(path, name, bank):
-    """Title sector for an existing bank: PATH.title.bin if present (renamed/renumbered), else computed."""
-    tpath = path + ".title.bin"
-    if os.path.exists(tpath):
-        t = bytearray(open(tpath, "rb").read()[:hdd.ENTRY_SIZE].ljust(hdd.ENTRY_SIZE, b"\0"))
-        blocksum, count = struct.unpack_from("<II", t, 0x4C)
-        return hdd.make_title_sector(name, bank, blocksum, count, t[0x57] == 0x08, bytes(t))
-    blocksum, count = hdd.block_sum_file(path, jobs=1)
-    return hdd.make_title_sector(name, bank, blocksum, count, hdd.length_has_tpl(os.path.getsize(path)))
+def title_for_bank_file(path, name, bank, progress=None):
+    """Title sector for a .grvl: from its .irvl (or old .title.bin) if present, renamed/renumbered; else computed."""
+    for tpath in (irvl_path(path), path + ".title.bin"):
+        if os.path.exists(tpath):
+            t = bytearray(open(tpath, "rb").read()[:hdd.ENTRY_SIZE].ljust(hdd.ENTRY_SIZE, b"\0"))
+            blocksum, count = struct.unpack_from("<II", t, 0x4C)
+            if count * BLOCK == os.path.getsize(path):
+                return hdd.make_title_sector(name, bank, blocksum, count, t[0x57] == 0x08, bytes(t))
+    bs = hdd.BlockSummer()
+    size, done = os.path.getsize(path), 0
+    for d in _copy_chunks(path, 0, size):
+        bs.feed(d); done += len(d)
+        if progress:
+            progress(done, size, "block sum")
+    blocksum, count = bs.result()
+    return hdd.make_title_sector(name, bank, blocksum, count, hdd.length_has_tpl(size))
+
+
+# ---------------------------------------------------------------- HDD image
+def hdd_banks(path):
+    """Used entries of an HDD image's bank table: [{'bank', 'name', 'length', 'dual', 'has_tpl', 'fits'}]."""
+    size = os.path.getsize(path)
+    if size < hdd.TABLE_SIZE:
+        raise Abort("too small for a Starlight HDD image")
+    out = []
+    for e in hdd.read_table(path):
+        if not e.used:
+            continue
+        out.append({"bank": e.n, "name": e.name[4:] if e.name.startswith("SES:") else e.name, "length": e.length,
+                    "dual": e.is_dl, "has_tpl": e.has_tpl, "fits": hdd.bank_offset(e.n) + e.length <= size})
+    if not out:
+        raise Abort("no banks in the table at the start of this image (is it a Starlight HDD image?)")
+    return out
+
+
+def safe_name(s):
+    s = re.sub(r"[^\w .-]+", "", s, flags=re.UNICODE).strip(" .")
+    return s or "untitled"
+
+
+def hdd_extract(path, bank, outdir, log=print, progress=None, cancelled=None):
+    """Write BB Name.irvl (table entry) and BB Name.grvl (the bank as stored) from an HDD image."""
+    e = hdd.read_table(path)[bank - 1]
+    if not e.used:
+        raise Abort("bank %d is empty" % bank)
+    name = e.name[4:] if e.name.startswith("SES:") else e.name
+    off, length = hdd.bank_offset(bank), e.length
+    if off + length > os.path.getsize(path):
+        raise Abort("bank %d runs past the end of the image (image too short)" % bank)
+    base = os.path.join(outdir, "%02d %s" % (bank, safe_name(name)))
+    with open(base + ".irvl", "wb") as f:
+        f.write(e.raw)
+    done = 0
+    with open(base + ".grvl", "wb") as f:
+        for d in _copy_chunks(path, off, length):
+            if cancelled and cancelled():
+                raise Abort("cancelled")
+            f.write(d); done += len(d)
+            if progress:
+                progress(done, length, "bank %d" % bank)
+    log("[hdd] bank %d \"%s\": %s.irvl + .grvl (%.2f GB%s%s)" % (bank, name, os.path.basename(base), length / 1e9,
+                                                             ", dual-layer" if e.is_dl else "", ", with TPLs" if e.has_tpl else ""))
+    return base + ".grvl"
 
 
 def write_to_board(board, bank, bank_path, title, log=print, progress=None, cancelled=None):

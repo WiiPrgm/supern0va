@@ -14,11 +14,11 @@ then unplug and replug the board.
 | --- | --- |
 | Banks | List the games on the drive (read on connect), Send to Wii, Delete (clear a bank's title), Write title sector |
 | Wii | Check the Wii slot, Send to Wii, Eject |
-| Write a game | Build a Starlight bank from a retail ISO, a debug-signed ISO or an encrypted rip, and write it to the board |
+| Write a game | Build a .grvl (bank) + .irvl (title sector) from a debug-signed ISO or a scrambled rip, optionally with box art; extract them from an HDD image; write them to the board |
 | Board and firmware | Unit info, read state / ID block / bank count, unlock (0x13 or TEA), lock, verify board, dump flash |
 | Log | Every command and its result |
 
-Retail ISOs need GerbilSoft's **rvthtool** (not included) next to `run.py` or on PATH.
+Retail-signed discs must be re-signed with the debug keys first (for example with GerbilSoft's rvthtool).
 
 Options: `--no-connect` (do not look for a board on start), `--dev` (also show buttons and pages that are not
 implemented yet; same as `SUPERN0VA_DEV=1`), `--screenshots` (save one PNG per page to `screenshots/`).
@@ -51,21 +51,36 @@ there the C161's internal RAM and registers answer instead of the flash (reading
 flash is erased (FF) on every known dump, so the program fills it with FF. On unit 0895 the result matches the
 hardware NOR dump byte for byte. High-speed port only. 
 
-## Write a game (v0.6.0)
-Source: a retail ISO, a debug-signed ISO (SES / RVT-H), a prepared `.bank` (+ optional `.title.bin`), or a
-3DES-encrypted disc from older workflows that lacks the 0x8000 SDK header and the 0x18000 tail (or has the header
-but no tail). Those are detected from the size (0x118240000 / dual-layer 0x1FB4E0000, optionally +0x8000) and the
-decrypted disc header; Write adds the missing parts on the fly (data CRC from one decryption pass, zero tail), and
-Build bank file saves a complete copy. Verified: the result is byte-identical to a bank built from the plain ISO.
-- **Build bank file** encrypts the disc into a Starlight bank (`*.enc.bank` + `*.enc.bank.title.bin`). Retail ISOs are
-  first re-signed with the debug keys by `rvthtool extract --recrypt=debug` (GerbilSoft's RVT-H Tool, not included:
-  put the binary next to the program or on PATH, or give its path), and their update partition is removed.
-- **Write to board** (builds first if needed) asks you to type the bank number, then: 0x13 unlock, 0x0E arm
-  (clears that bank's title), 128 KiB blocks on bulk OUT 0x02, 0x0D title (first 256 bytes), 0x0F finish.
-  Finish status: 0 written, 1 name empty, 2 block-sum mismatch, 3 not armed, 4 block-count mismatch.
-  Cancel sends 0x32 (reset the write session); the bank is then left without a title.
-Building a 4.4 GB bank takes a few minutes (single process); writing takes as long as USB 2.0 allows.
-**Confirmed on hardware** (v0.6.5, unit 0895): a full bank written to bank 1 from a header-less encrypted rip.
+## Write a game (v1.1.0)
+Two file types, both exactly as stored on a Starlight drive:
+- **`.grvl`**: the bank itself, scrambled (3DES): 0x8000 SDK header + disc + 0x18000 tail, optionally + box art and
+  rating TPLs.
+- **`.irvl`**: the bank's 0x200-byte title sector (name, block sum, block count) from the table at the start of the drive.
+
+**Build .grvl + .irvl** takes:
+- a plain **debug-signed** (dev-signed) Wii ISO, which it scrambles;
+- a **scrambled** disc from older workflows, with or without the SDK header and tail; the missing parts are added;
+- a **.grvl**: Build makes its .irvl, or, with art ticked, a new .grvl with the art appended (replacing any old art).
+
+The source is checked for scrambling (by decrypting its start) and for signing (the game partition's ticket issuer).
+**Retail-signed discs are refused**: Starlight units only boot debug-signed discs, so re-sign first, for example with
+GerbilSoft's rvthtool: `rvthtool extract --recrypt=debug game.iso debug.iso`.
+
+Tick **Append box art and rating screen** to add the TPLs (any image is converted: box 256x256, rating 854x480).
+The default file name gets " (art)", so you can keep both versions side by side.
+
+**From an HDD image**: choose an image of a Starlight drive, tick banks, and **Extract** writes `NN Name.irvl` (table
+entry N at N x 0x200) and `NN Name.grvl` (the bank at 0x100000 + N x 0x118C30000, its stored length) for each.
+
+**Write to board** sends the .grvl (building it first if needed) and a title sector made from its .irvl, renamed and
+renumbered for the target bank. It asks you to type the bank number, then: 0x13 unlock, 0x0E arm (clears that
+bank's title), 128 KiB blocks on bulk OUT 0x02, 0x0D title (first 256 bytes), 0x0F finish.
+Finish status: 0 written, 1 name empty, 2 block-sum mismatch, 3 not armed, 4 block-count mismatch.
+Cancel sends 0x32 (reset the write session); the bank is then left without a title.
+A scrambled disc missing its header or tail can also be written directly; the missing parts are added on the fly.
+Building a 4.4 GB bank takes a few minutes; writing takes as long as USB 2.0 allows.
+**Confirmed on hardware** (v0.6.5, unit 0895): a full bank written to bank 1 from a header-less scrambled rip.
+.grvl/.irvl building and HDD extraction (v1.1.0) are tested on synthetic images, not yet on hardware.
 
 ## Wii
 **Send to Wii** mounts the selected game (or one picked from a list) on slot 0 with 0x04 (unlocking first if needed;
@@ -81,7 +96,7 @@ problem; every 0x02 change is logged. Only then are the bank count, Wii status, 
 - **Verify board** (Board page): device authentication, 0x1C / 0x0D / 0x29. Changes nothing on the board.
 - **Delete…** (Banks page): 0x10 clears the bank's title sector (ejects first if mounted). The game data stays; the
   bank comes back only by writing its title sector again.
-- **Write title…** (Banks page): writes a title sector from a `.title.bin` (0x0D + 0x5B): restore a bank after a
+- **Write title…** (Banks page): writes a title sector from a `.irvl` (or old `.title.bin`) (0x0D + 0x5B): restore a bank after a
   cancelled write or a delete, or rename / renumber it. The block count, block sum and flags come from the file and
   must match the data in that bank. 0x5B has no checks in the firmware; the program validates the file and asks you
   to type the bank number.

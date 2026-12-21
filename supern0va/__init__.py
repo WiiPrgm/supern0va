@@ -4,7 +4,7 @@ Release builds hide every unimplemented button and page; run with --dev (or SUPE
 __version__ is bumped on every change pushed to github.com/WiiPrgm/supern0va and github.com/WiiPrgm/starlight_tools,
 and shown in the sidebar, the window title and the status bar.
 """
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 import os as _os, sys as _sys
 DEV = "--dev" in _sys.argv or _os.environ.get("SUPERN0VA_DEV") == "1"

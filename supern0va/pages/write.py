@@ -1,7 +1,11 @@
 import os
-from PySide6.QtWidgets import (QFormLayout, QLineEdit, QSpinBox, QHBoxLayout, QPushButton, QFileDialog, QLabel)
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (QFormLayout, QLineEdit, QSpinBox, QHBoxLayout, QPushButton, QFileDialog, QLabel,
+                               QCheckBox, QListWidget, QListWidgetItem)
 from .base import Page
-from ..widgets import Card, action_button, muted
+from ..widgets import Card, action_button, muted, section
+
+IMG_FILTER = "Images or TPL (*.png *.jpg *.jpeg *.tpl);;All files (*)"
 
 
 class WritePage(Page):
@@ -9,36 +13,66 @@ class WritePage(Page):
 
     def __init__(self, registry, state):
         super().__init__(registry, state)
+        # ---- build / write
         card = Card(pad=20, spacing=14)
+        card.lay.addWidget(section("Build a .grvl and .irvl"))
         form = QFormLayout(); form.setSpacing(12)
-        self.iso = QLineEdit(); self.iso.setPlaceholderText("Wii ISO (retail or debug), or an encrypted bank / disc (.bank, .img, .iso)")
+        self.iso = QLineEdit(); self.iso.setPlaceholderText("Debug-signed Wii ISO, scrambled disc (.img/.iso) or .grvl")
         self.iso.editingFinished.connect(self._inspect)
-        r = QHBoxLayout(); r.addWidget(self.iso, 1); r.addWidget(self._browse_btn(self.iso, "Wii images and banks (*.iso *.img *.bank *.bin);;All files (*)", self._inspect))
+        r = QHBoxLayout(); r.addWidget(self.iso, 1)
+        r.addWidget(self._browse_btn(self.iso, "Wii images and banks (*.iso *.img *.grvl *.bank *.bin);;All files (*)", self._inspect))
         form.addRow("Source", r)
         self.kind = QLabel("–"); self.kind.setObjectName("Muted"); self.kind.setWordWrap(True); form.addRow("", self.kind)
-        self.bank = QSpinBox(); self.bank.setRange(1, 254); self.bank.setValue(2); form.addRow("Target bank", self.bank)
+        self.bank = QSpinBox(); self.bank.setRange(1, 254); self.bank.setValue(2); form.addRow("Bank", self.bank)
         self.title_edit = QLineEdit(); self.title_edit.setPlaceholderText("Name in the title sector (max 63 characters)")
         self.title_edit.setMaxLength(63); form.addRow("Title", self.title_edit)
-        self.art = QLineEdit(); self.art.setPlaceholderText("Box art image or TPL (optional)")
-        r2 = QHBoxLayout(); r2.addWidget(self.art, 1); r2.addWidget(self._browse_btn(self.art, "Images or TPL (*.png *.jpg *.tpl);;All files (*)")); form.addRow("Box art", r2)
+        self.with_art = QCheckBox("Append box art and rating screen (TPLs)")
+        self.with_art.toggled.connect(self._art_toggled)
+        form.addRow("", self.with_art)
+        self.art = QLineEdit(); self.art.setPlaceholderText("Box art image or TPL")
+        self.art_row = QHBoxLayout(); self.art_row.addWidget(self.art, 1)
+        self.art_btn = self._browse_btn(self.art, IMG_FILTER); self.art_row.addWidget(self.art_btn)
+        form.addRow("Box art", self.art_row)
         self.rating = QLineEdit(); self.rating.setPlaceholderText("Rating screen image or TPL (optional)")
-        r3 = QHBoxLayout(); r3.addWidget(self.rating, 1); r3.addWidget(self._browse_btn(self.rating, "Images or TPL (*.png *.jpg *.tpl);;All files (*)")); form.addRow("Rating", r3)
-        self.rvth = QLineEdit(); self.rvth.setPlaceholderText("Only for retail ISOs: path to rvthtool (blank = next to the program or on PATH)")
-        form.addRow("rvthtool", self.rvth)
+        r3 = QHBoxLayout(); r3.addWidget(self.rating, 1)
+        self.rating_btn = self._browse_btn(self.rating, IMG_FILTER); r3.addWidget(self.rating_btn)
+        form.addRow("Rating", r3)
         self.bankfile = QLabel("–"); self.bankfile.setObjectName("Muted"); self.bankfile.setWordWrap(True)
-        form.addRow("Bank file", self.bankfile)
+        form.addRow("Output", self.bankfile)
         card.lay.addLayout(form)
         b = QHBoxLayout()
-        b.addWidget(action_button("Build bank file", "write.build_bank", registry))
+        b.addWidget(action_button("Build .grvl + .irvl", "write.build_bank", registry))
         b.addWidget(action_button("Write to board", "write.write_bank", registry, "Primary"))
         b.addStretch(1)
         card.lay.addLayout(b)
         self.lay.addWidget(card)
-        self.lay.addWidget(muted("Writing overwrites the target bank: its title is cleared as soon as the write starts. "
-                                 "Test on a spare drive first. A dual-layer game also uses the next bank."))
-        self.lay.addStretch(1)
+
+        # ---- from an HDD image
+        hcard = Card(pad=20, spacing=10)
+        hcard.lay.addWidget(section("From an HDD image"))
+        hr = QHBoxLayout()
+        self.hdd = QLineEdit(); self.hdd.setPlaceholderText("Image of a Starlight drive (.img / .bin)")
+        self.hdd.editingFinished.connect(self._load_hdd)
+        hr.addWidget(self.hdd, 1); hr.addWidget(self._browse_btn(self.hdd, "Disk images (*.img *.bin *.dd *.raw);;All files (*)", self._load_hdd))
+        hcard.lay.addLayout(hr)
+        self.hdd_list = QListWidget(); self.hdd_list.setMinimumHeight(140)
+        hcard.lay.addWidget(self.hdd_list, 1)
+        hb = QHBoxLayout()
+        allb = QPushButton("Select all"); allb.clicked.connect(lambda: self._check_all(True))
+        noneb = QPushButton("Select none"); noneb.clicked.connect(lambda: self._check_all(False))
+        hb.addWidget(allb); hb.addWidget(noneb)
+        hb.addWidget(action_button("Extract .irvl + .grvl…", "write.hdd_extract", registry))
+        hb.addStretch(1)
+        hcard.lay.addLayout(hb)
+        self.lay.addWidget(hcard, 1)
+        self.lay.addWidget(muted(".irvl = the bank's title sector from the start of the drive; .grvl = the bank itself "
+                                 "(scrambled). Writing overwrites the target bank: its title is cleared as soon as the "
+                                 "write starts. A dual-layer game also uses the next bank."))
         self.info = None
-        self.built = None          # path of a bank file built from the current source
+        self.built = None          # .grvl for the current source (made by Build, or the source itself)
+        self.built_art = False     # that .grvl has the art the checkbox asks for
+        self.hdd_banks = []
+        self._art_toggled(False)
 
     def _browse_btn(self, edit, filt, after=None):
         btn = QPushButton("Browse…")
@@ -52,10 +86,33 @@ class WritePage(Page):
         btn.clicked.connect(go)
         return btn
 
+    def _art_toggled(self, on):
+        for w in (self.art, self.art_btn, self.rating, self.rating_btn):
+            w.setEnabled(on)
+        self._show_output()
+
+    def want_art(self):
+        return self.with_art.isChecked()
+
+    def _show_output(self):
+        if not hasattr(self, "bankfile"):
+            return
+        k, p = self.info, self.iso.text().strip()
+        if not k:
+            self.bankfile.setText("–")
+            return
+        if k["kind"] == "bank" and not self.want_art():
+            self.bankfile.setText("the source is a .grvl; Build only makes its .irvl" +
+                                  (" (one exists)" if os.path.exists(os.path.splitext(p)[0] + ".irvl") else ""))
+        elif k["kind"] in ("enc_disc", "enc_nopad") and not self.built:
+            self.bankfile.setText("not built yet (Write can also add the missing parts on the fly)")
+        elif not self.built:
+            self.bankfile.setText("not built yet")
+
     def _inspect(self):
         from ..backend import write as bw
         p = self.iso.text().strip()
-        self.info, self.built = None, None
+        self.info, self.built, self.built_art = None, None, False
         if not p or not os.path.exists(p):
             self.kind.setText("–"); self.bankfile.setText("–")
             return
@@ -63,34 +120,78 @@ class WritePage(Page):
             self.info = bw.inspect(p)
         except Exception as e:
             self.kind.setText("Not usable: %s" % e)
+            self.bankfile.setText("–")
             return
         k = self.info
-        short = " · short bank, %d blocks (0x%X)%s" % (k["size"] // 0x20000, k["size"] // 0x20000,
-                                                       ", menu size" if k["size"] == 0x20000000 else "") if k.get("short") and k["kind"] == "bank" else ""
-        desc = {"bank": "Encrypted bank%s (%.2f GB)%s%s" % (" %s \"%s\"" % (k["id"], k["title"]) if k.get("id") else "", k["size"] / 1e9,
-                                                          ", has a .title.bin" if os.path.exists(p + ".title.bin") else "", short),
-                "enc_disc": ("Encrypted full bank %s \"%s\" missing only the 0x8000 header (0x18000 tail present): the header is added when writing" % (k["id"], k["title"])
-                             if k.get("has_tail") else
-                             "Encrypted disc %s \"%s\" without the 0x8000 header and 0x18000 tail: they are added when writing" % (k["id"], k["title"])
-                             if not k.get("short") else
-                             "Encrypted short disc %s \"%s\" (%.2f GB) without a header: header and fill are added when writing" % (k["id"], k["title"], k["size"] / 1e9)),
-                "enc_nopad": "Encrypted bank %s \"%s\" missing the 0x18000 tail: it is added when writing" % (k["id"], k["title"]),
-                "iso_debug": "Debug-signed Wii disc %s \"%s\": ready to build" % (k["id"], k["title"]),
-                "iso_retail": "Retail Wii disc %s \"%s\": will be re-signed with rvthtool" % (k["id"], k["title"])}[k["kind"]]
+        sig = {"debug": "dev-signed", "unknown": "signing not checked"}.get(k.get("sig"), k.get("sig", ""))
+        name = " %s \"%s\"" % (k["id"], k["title"]) if k.get("id") else ""
+        if k["kind"] == "bank":
+            n = k["size"] // 0x20000
+            desc = "Scrambled bank (.grvl)%s, %s, %.2f GB, %d blocks%s" % (
+                name, sig, k["size"] / 1e9, n, ", has TPLs" if k.get("has_tpl") else "")
+            if k.get("short"):
+                desc += ", short (menu) bank: no art can be added"
+        elif k["kind"] == "enc_disc":
+            desc = "Scrambled disc%s, %s, without the 0x8000 header%s" % (
+                name, sig, "" if k.get("has_tail") else " and 0x18000 tail")
+            if k.get("short"):
+                desc += " (short, %.2f GB)" % (k["size"] / 1e9)
+        elif k["kind"] == "enc_nopad":
+            desc = "Scrambled disc%s with its header, %s, missing the 0x18000 tail" % (name, sig)
+        else:
+            desc = "Plain Wii disc%s, dev-signed: ready to build" % name
         if k["dual"]:
             desc += " · DUAL-LAYER (uses two banks)"
         self.kind.setText(desc)
         if k["kind"] == "bank":
-            self.built = p
-            self.bankfile.setText(p)
-        elif k["kind"] in ("enc_disc", "enc_nopad"):
-            self.bankfile.setText("not needed: Write adds the missing parts on the fly (Build bank file saves a complete copy)")
+            self.built, self.built_art = p, bool(k.get("has_tpl"))
         else:
-            guess = os.path.splitext(p)[0] + ".enc.bank"
-            if os.path.exists(guess) and os.path.exists(guess + ".title.bin"):
+            guess = os.path.splitext(p)[0] + ".grvl"
+            if os.path.exists(guess) and os.path.exists(os.path.splitext(guess)[0] + ".irvl"):
                 self.built = guess
+                self.built_art = bw.hdd.length_has_tpl(os.path.getsize(guess))
                 self.bankfile.setText(guess + " (built earlier)")
-            else:
-                self.bankfile.setText("not built yet")
         if not self.title_edit.text() and k.get("title"):
             self.title_edit.setText(k["title"][:63])
+        self._show_output()
+
+    # ---- HDD image
+    def _load_hdd(self):
+        from ..backend import write as bw
+        self.hdd_list.clear()
+        self.hdd_banks = []
+        p = self.hdd.text().strip()
+        if not p or not os.path.exists(p):
+            return
+        try:
+            self.hdd_banks = bw.hdd_banks(p)
+        except Exception as e:
+            it = QListWidgetItem("Not usable: %s" % e); it.setFlags(Qt.NoItemFlags)
+            self.hdd_list.addItem(it)
+            return
+        for b in self.hdd_banks:
+            notes = []
+            if b["dual"]:
+                notes.append("dual-layer")
+            if b["has_tpl"]:
+                notes.append("TPLs")
+            if b["length"] < 0x118260000:
+                notes.append("short, %d MiB" % (b["length"] >> 20))
+            if not b["fits"]:
+                notes.append("RUNS PAST THE END OF THE IMAGE")
+            it = QListWidgetItem("%3d   %s   %.2f GB%s" % (b["bank"], b["name"], b["length"] / 1e9,
+                                                           ("   (" + ", ".join(notes) + ")") if notes else ""))
+            it.setData(Qt.UserRole, b["bank"])
+            it.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled if b["fits"] else Qt.ItemIsUserCheckable)
+            it.setCheckState(Qt.Unchecked)
+            self.hdd_list.addItem(it)
+
+    def _check_all(self, on):
+        for i in range(self.hdd_list.count()):
+            it = self.hdd_list.item(i)
+            if it.flags() & Qt.ItemIsEnabled:
+                it.setCheckState(Qt.Checked if on else Qt.Unchecked)
+
+    def checked_hdd_banks(self):
+        return [self.hdd_list.item(i).data(Qt.UserRole) for i in range(self.hdd_list.count())
+                if self.hdd_list.item(i).checkState() == Qt.Checked]
