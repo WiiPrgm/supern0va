@@ -24,6 +24,15 @@ DOL_MD5 = {
     "6de21f38628dec9d205fa3158a21271f": "4.02",
 }
 SUPPORTED = ("1.01", "2.00", "3.00")
+CHANNELS = ("1.01", "3.00")        # menus with channel (WAD) entries
+TITLE_TYPES = {1: "downloaded channel (WiiWare, Homebrew Channel, Internet Channel)",
+               2: "system channel (Photo, Mii, Shop, Forecast, News...)", 8: "hidden title"}
+# well-known channels; the region letter of some (E = USA) differs per console
+CHANNEL_PRESETS = [
+    ("Homebrew Channel", 1, "LULZ"), ("Photo Channel", 2, "HAAA"), ("Mii Channel", 2, "HACA"),
+    ("Wii Shop Channel", 2, "HABA"), ("Forecast Channel (USA)", 2, "HAFE"), ("News Channel (USA)", 2, "HAGE"),
+    ("Internet Channel (USA)", 1, "HADE"),
+]
 LADDER_MAX = 28                    # the board's boot-seek ladder covers banks 2-28
 FILLER = "Empty"
 
@@ -73,6 +82,34 @@ def _close(d):
             f and f.close()
         except Exception:
             pass
+
+
+def parse_title_id(text):
+    """'HAAA', '00010002-HAAA', '0001000248414141' -> (type or None, 'HAAA')."""
+    t = text.strip().upper().replace(" ", "")
+    m = re.fullmatch(r"(?:(0001000[0-9A-F])[-:]?)?([0-9A-Z]{4})", t)
+    if m:
+        return (int(m.group(1), 16) & 0xF if m.group(1) else None), m.group(2)
+    m = re.fullmatch(r"(0001000[0-9A-F])([0-9A-F]{8})", t)
+    if m:
+        code = bytes.fromhex(m.group(2)).decode("latin-1")
+        if re.fullmatch(r"[0-9A-Z]{4}", code):
+            return int(m.group(1), 16) & 0xF, code
+    raise Abort("title ID %r: give the 4-character code (HAAA), 00010002-HAAA or 0001000248414141" % text)
+
+
+def wad_name(ttype, code, label):
+    """Config name of a channel entry: WAD + code + type digit + _label (the digit needs the patched menu)."""
+    label = re.sub(r"[^A-Za-z0-9_]", "", label) or "Channel"
+    return "WAD%s%d_%s" % (code, ttype, label)
+
+
+def parse_wad_name(name):
+    """(type, code) of a channel entry name; type 1 when there's no digit (stock menu behaviour)."""
+    if not name.startswith("WAD") or len(name) < 7:
+        return None
+    t = name[7] if len(name) > 7 else ""
+    return (int(t) if t.isdigit() else 1), name[3:7]
 
 
 def token(title):
@@ -198,10 +235,16 @@ def layout(version, rows):
             used[b] = r["name"] + (" (2nd layer)" if b != r["bank"] else "")
         if r["bank"] < 2:
             raise Abort("%s: games start at bank 2 (bank 1 is the menu)" % r["name"])
-        if r["bank"] > LADDER_MAX:
+        wad = parse_wad_name(r["name"])
+        if wad:
+            if version not in CHANNELS:
+                raise Abort("%s: menu %s can't launch channels (only 1.01 and 3.00 can)" % (r["name"], version))
+            if r["dl"]:
+                raise Abort("%s: a channel can't be dual-layer" % r["name"])
+            if not re.fullmatch(r"[0-9A-Z]{4}", wad[1]):
+                raise Abort("%s: the 4 characters after WAD must be the title code (A-Z, 0-9)" % r["name"])
+        elif r["bank"] > LADDER_MAX:
             warn.append("%s is in bank %d: the board only boots banks 2-%d, so it won't start" % (r["name"], r["bank"], LADDER_MAX))
-        if version == "2.00" and r["name"].startswith("WAD"):
-            warn.append("%s: 2.00 has no channel (WAD) entries; it is treated as a game" % r["name"])
     out = []
     if version == "3.00":
         for r in rows:
@@ -212,8 +255,8 @@ def layout(version, rows):
         while pos < r["bank"]:
             why = used.get(pos, "")
             out.append((pos, FILLER, "filler"))
-            warn.append("bank %d: filler entry (%s), because %s counts banks by position; its box boots bank %d" % (
-                pos, why or "empty bank", version, pos))
+            warn.append("bank %d: filler entry (%s), because %s counts banks by position; its box boots bank %d "
+                        "(a channel entry placed there would fill it instead)" % (pos, why or "empty bank", version, pos))
             pos += 1
         out.append((r["bank"], r["name"], "game"))
         pos = r["bank"] + 1
@@ -305,11 +348,18 @@ def build_menu(src, info, out, version, rows, title, base_text="", log=print, pr
         if missing:
             warn.append("no art for: %s; the menu will draw garbage for those boxes" % ", ".join(missing))
         log("[menu] menu %s: %d entries, %d file(s) to put on the disc" % (version, len(entries), len(puts)))
+        types = {parse_wad_name(n)[0] for _, n, k in entries if k != "filler" and parse_wad_name(n)}
         with _guard(log):
             d = mr.Disc(plain, "r+b")
             ranges, used_end, report = mr.plan(d, puts, [])
             for line in report:
                 log("[menu]   " + line)
+            if types - {1}:
+                from . import wadpatch
+                fo, code = wadpatch.patch_for(version, d.read_path("sys/main.dol"))
+                ranges.append((d.dol_off + fo, code))
+                log("[menu] main.dol patched so channel entries can launch title types %s (not only 00010001)" %
+                    ", ".join("0001000%X" % t for t in sorted(types)))
             if used_end > d.w.nclusters * mr.CD:
                 end_raw = d.w._raw(-(-used_end // mr.CD))
                 if end_raw > os.path.getsize(plain):

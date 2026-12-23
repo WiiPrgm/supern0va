@@ -62,6 +62,7 @@ ACTIONS = [
     Action("menu.from_config", "Fill the game list from the menu's config.txt", "menurepack.py check"),
     Action("menu.from_unit", "Fill the game list from the connected unit's banks", "0x2B titles"),
     Action("menu.from_hdd", "Fill the game list from an HDD image's bank table", "starlight.py list"),
+    Action("menu.add_channel", "Add a channel (WAD title) entry to the menu", "config.txt WADxxxxT_ + main.dol patch"),
     Action("menu.rebuild", "Build a menu .grvl + .irvl with the new game list", "menurepack.py mkconfig + build"),
     Action("menu.make_tpl", "Make box-art TPL from image", "ng3hdd.make_tpl / starlight.py"),
     # raw usb

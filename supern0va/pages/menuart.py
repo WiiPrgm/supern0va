@@ -2,7 +2,7 @@ import os
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QHBoxLayout, QPlainTextEdit, QLabel, QLineEdit, QPushButton, QFileDialog, QFormLayout,
                                QComboBox, QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView, QSpinBox,
-                               QInputDialog)
+                               QInputDialog, QDialog, QDialogButtonBox, QVBoxLayout)
 from .base import Page
 from ..widgets import Card, action_button, muted, section
 
@@ -63,6 +63,7 @@ class MenuArtPage(Page):
         keep = QPushButton("Use disc's art"); keep.clicked.connect(self.clear_art)
         for w in (add, rem, art, rat, keep):
             b2.addWidget(w)
+        b2.addWidget(action_button("Add channel…", "menu.add_channel", registry))
         b2.addStretch(1)
         games.lay.addLayout(b2)
         row.addWidget(games, 3)
@@ -158,6 +159,19 @@ class MenuArtPage(Page):
             else:
                 it.setText("MISSING" if self.menu else "–")
 
+    def next_free_bank(self):
+        used = {r["bank"] for r in self.rows()} | {r["bank"] + 1 for r in self.rows() if r["dl"]}
+        b = 2
+        while b in used:
+            b += 1
+        return b
+
+    def append_row(self, row):
+        self.table.blockSignals(True)
+        self._append(row)
+        self.table.blockSignals(False)
+        self.refresh_preview()
+
     def add_row(self):
         used = {r["bank"] for r in self.rows()} | {r["bank"] + 1 for r in self.rows() if r["dl"]}
         b = 2
@@ -208,7 +222,7 @@ class MenuArtPage(Page):
             text = bm.make_config(self.version.currentText(), entries, self.menu["config"] if self.menu else "",
                                   "built by supern0va")
             missing = [r["name"] for r in self.rows() if not r["box"] and self.menu and
-                       ("box_%s.tpl" % r["name"]).lower() not in self.menu["files"] and not r["name"].startswith("WAD")]
+                       ("box_%s.tpl" % r["name"]).lower() not in self.menu["files"]]
             if missing:
                 warn.append("no box art for: " + ", ".join(missing))
             self.preview.setPlainText(text)
@@ -216,3 +230,85 @@ class MenuArtPage(Page):
         except Exception as e:
             self.preview.setPlainText("")
             self.warn.setText("• " + str(e))
+
+
+class ChannelDialog(QDialog):
+    """Ask for what a channel (WAD) entry needs: title ID and type, a name, box art, and its place in the list."""
+
+    def __init__(self, parent, version, unit_note, bank):
+        from ..backend import menu as bm
+        super().__init__(parent)
+        self.setWindowTitle("Add a channel to the menu")
+        self.setMinimumWidth(560)
+        lay = QVBoxLayout(self)
+        form = QFormLayout(); form.setSpacing(10)
+        self.preset = QComboBox()
+        self.preset.addItem("Custom", None)
+        for name, t, code in bm.CHANNEL_PRESETS:
+            self.preset.addItem("%s  (0001000%d-%s)" % (name, t, code), (name, t, code))
+        self.preset.currentIndexChanged.connect(self._preset)
+        form.addRow("Channel", self.preset)
+        self.tid = QLineEdit(); self.tid.setPlaceholderText("HAAA, 00010002-HAAA or 0001000248414141")
+        self.tid.textChanged.connect(self._tid_typed)
+        self.tid.textEdited.connect(lambda _: self.preset.setCurrentIndex(0))
+        form.addRow("Title ID", self.tid)
+        self.ttype = QComboBox()
+        for t, desc in bm.TITLE_TYPES.items():
+            self.ttype.addItem("0001000%d  %s" % (t, desc), t)
+        form.addRow("Type", self.ttype)
+        self.label = QLineEdit(); self.label.setPlaceholderText("Name in config.txt after the code, e.g. PhotoChannel")
+        form.addRow("Name", self.label)
+        self.box = QLineEdit(); self.box.setPlaceholderText("Box art: any image or TPL (256 x 256)")
+        br = QHBoxLayout(); br.addWidget(self.box, 1)
+        bb = QPushButton("Browse…"); bb.clicked.connect(self._browse); br.addWidget(bb)
+        form.addRow("Box art", br)
+        self.bank = QSpinBox(); self.bank.setRange(2, 254); self.bank.setValue(bank)
+        form.addRow("Bank / position" if version == "1.01" else "Number in list", self.bank)
+        lay.addLayout(form)
+        notes = ["Menu %s can launch channels." % version]
+        if version == "1.01":
+            notes.append("1.01 counts by position, so a channel uses up its bank's place in the list (a handy filler for "
+                         "a dual-layer game's second bank).")
+        notes.append("A type other than 00010001 needs a small patch to the menu's code; Build applies it automatically.")
+        notes.append("The channel must already be installed on the unit's Wii: the menu only launches it. A missing "
+                     "channel won't start.")
+        if unit_note:
+            notes.append(unit_note)
+        info = QLabel("\n".join("• " + n for n in notes)); info.setWordWrap(True); info.setObjectName("Muted")
+        lay.addWidget(info)
+        bx = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bx.accepted.connect(self.accept); bx.rejected.connect(self.reject)
+        lay.addWidget(bx)
+
+    def _browse(self):
+        p, _ = QFileDialog.getOpenFileName(self, "Box art", "", IMG_FILTER)
+        if p:
+            self.box.setText(p)
+
+    def _preset(self):
+        d = self.preset.currentData()
+        if d and self.tid.text() != d[2]:
+            name, t, code = d
+            self.tid.setText(code)
+            self.ttype.setCurrentIndex(self.ttype.findData(t))
+            self.label.setText(name.split(" (")[0].replace(" ", ""))
+
+    def _tid_typed(self, text):
+        from ..backend import menu as bm
+        try:
+            t, _ = bm.parse_title_id(text)
+        except Exception:
+            return
+        if t is not None and self.ttype.findData(t) >= 0:
+            self.ttype.setCurrentIndex(self.ttype.findData(t))
+
+    def result_row(self):
+        from ..backend import menu as bm
+        t, code = bm.parse_title_id(self.tid.text())
+        t = self.ttype.currentData() if t is None else t
+        if t not in bm.TITLE_TYPES:
+            raise ValueError("title type 0001000%X isn't supported (1, 2 or 8)" % t)
+        if not self.box.text().strip():
+            raise ValueError("choose box art for the channel")
+        return {"bank": self.bank.value(), "name": bm.wad_name(t, code, self.label.text()), "dl": False,
+                "box": self.box.text().strip(), "rating": None}

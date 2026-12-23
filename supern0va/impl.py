@@ -838,6 +838,41 @@ def menu_from_hdd(win):
     win.log("[menu] game list: %d bank(s) from %s" % (len(rows), os.path.basename(p)))
 
 
+def menu_add_channel(win):
+    """Add a channel (WAD) entry: checks the menu can launch channels, then asks for the title, name and art."""
+    from PySide6.QtWidgets import QDialog, QMessageBox
+    from .backend import menu as bm
+    from .pages.menuart import ChannelDialog
+    pg = _menu_page(win)
+    _need_menu(pg)
+    version = pg.version.currentText()
+    if version not in bm.CHANNELS:
+        raise RuntimeError("menu %s can't launch channels. Only menus 1.01 and 3.00 have channel entries (4.02 has the "
+                           "code but nothing reaches it; 2.00 and 1.02 have none)." % (pg.menu["version"] if pg.menu["version"] not in bm.SUPPORTED else version))
+    unit = None
+    m = getattr(win.state, "menu", None)
+    if m:
+        import re
+        v = re.search(r"(\d)\.(\d\d?)", m)
+        runs = "%s.%s" % (v.group(1), v.group(2)) if v else "?"
+        unit = ("The connected unit's bank 1 is \"%s\"%s. Channel entries only work once this rebuilt menu is written "
+                "to bank 1." % (m, "" if runs.startswith(("1.0", "3.0")) else " (a menu without channel support)"))
+    dlg = ChannelDialog(win, version, unit, pg.next_free_bank())
+    while dlg.exec() == QDialog.Accepted:
+        try:
+            row = dlg.result_row()
+            bm.layout(version, pg.rows() + [row])
+        except Exception as e:
+            QMessageBox.warning(win, "Add channel", str(e))
+            continue
+        pg.append_row(row)
+        t, code = bm.parse_wad_name(row["name"])
+        win.log("[menu] channel entry %s: launches 0001000%d-%s%s" % (
+            row["name"], t, code, "" if t == 1 else " (menu code patch applied at Build)"))
+        return row
+    return None
+
+
 def menu_rebuild(win):
     from PySide6.QtWidgets import QFileDialog, QMessageBox
     from .backend import menu as bm, wiidisc
@@ -912,6 +947,7 @@ def register(reg):
     reg.implement("menu.from_unit", menu_from_unit)
     reg.implement("menu.from_hdd", menu_from_hdd)
     reg.implement("menu.rebuild", menu_rebuild)
+    reg.implement("menu.add_channel", menu_add_channel)
     reg.implement("slot.mount", slot_mount)
     reg.implement("slot.unmount", slot_unmount)
     reg.implement("board.verify", board_verify)
