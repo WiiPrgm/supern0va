@@ -126,8 +126,8 @@ menu disc (bank 1). The Menu builder rewrites them:
    dual-layer games (the unit doesn't report it over USB; an HDD image does). Choose box art / rating images for
    new games (any image; converted to TPL).
 4. The preview shows the exact `config.txt`. 3.00 uses `N Name` lines and simply leaves out a dual-layer game's
-   second bank. 1.01 and 2.00 count banks by position, so gaps and a dual-layer game's second bank get a plain
-   "Empty" filler box (which boots that bank); put dual-layer games last to avoid it. Only banks 2-28 boot.
+   second bank. 1.01 and 2.00 count banks by position, so gaps get a plain "Empty" filler box (which boots that
+   bank), and they **don't take dual-layer games** (v1.6.1: refused; use a 3.00 menu). Only banks 2-28 boot.
    **Add channel…** adds a channel (WAD title) entry, for menus 1.01 and 3.00 (2.00 and 1.02 have none; 4.02 has
    the code but nothing reaches it). It asks for the title ID (`HAAA`, `00010002-HAAA` or 16 hex digits; presets for
    the Homebrew, Photo, Mii, Shop, Forecast, News and Internet channels), the type, a name and box art (channels
@@ -136,7 +136,7 @@ menu disc (bank 1). The Menu builder rewrites them:
    hidden titles (00010008) Build patches 22 instructions of the menu's main.dol so the digit after the code picks
    the type (names without a digit still launch 00010001). The channel must already be installed on the unit's Wii;
    the menu only launches it (Nintendo's OSLaunchTitle). In 1.01 a channel uses up its bank's place in the list,
-   which makes it a working filler for a dual-layer game's second bank.
+   so it can fill a gap instead of an Empty box.
 5. **Build menu .grvl + .irvl** copies or descrambles the disc, replaces config.txt and the art, re-hashes and
    re-signs it (debug CP00000007), and scrambles it into a bank-1 .grvl + .irvl. Needs about 9 GB free. It can then
    be opened on the Write a game page (bank 1).

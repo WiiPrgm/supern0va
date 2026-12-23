@@ -81,9 +81,10 @@ class MenuArtPage(Page):
         b.addWidget(action_button("Build menu .grvl + .irvl", "menu.rebuild", registry, "Primary"))
         b.addStretch(1)
         self.lay.addLayout(b)
-        self.lay.addWidget(muted("1.01 and 2.00 boot bank = position in the list + 2, so gaps and the second half of a "
-                                 "dual-layer game get a filler box; 3.00 uses the bank numbers as given. The board boots "
-                                 "banks 2-28 only. 4.02 needs no list: it reads the games from the drive."))
+        self.lay.addWidget(muted("1.01 and 2.00 boot bank = position in the list + 2, so gaps get a filler box, and they "
+                                 "can't take dual-layer games. 3.00 uses the bank numbers as given and skips a dual-layer "
+                                 "game's second bank. The board boots banks 2-28 only. 4.02 needs no list: it reads the "
+                                 "games from the drive."))
         self.menu = None            # read_menu() result
         self.menu_info = None       # write.inspect() of the source
         self._fill_key()
@@ -267,8 +268,8 @@ class ChannelDialog(QDialog):
         lay.addLayout(form)
         notes = ["Menu %s can launch channels." % version]
         if version == "1.01":
-            notes.append("1.01 counts by position, so a channel uses up its bank's place in the list (a handy filler for "
-                         "a dual-layer game's second bank).")
+            notes.append("1.01 counts by position, so a channel uses up its bank's place in the list (it can fill a gap "
+                         "instead of an Empty box).")
         notes.append("A type other than 00010001 needs a small patch to the menu's code; Build applies it automatically.")
         notes.append("The channel must already be installed on the unit's Wii: the menu only launches it. A missing "
                      "channel won't start.")

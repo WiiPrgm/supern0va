@@ -7,8 +7,9 @@ Pipeline (each step streams; needs about 2 x 4.4 GB free next to the output):
   3. write.build: scramble into OUT.grvl + OUT.irvl (bank 1); the plain copy is deleted
 
 config.txt rules per menu (see FORMAT.md "Menus"):
-  1.01, 2.00: names only; the Nth name boots bank N+1 (position + 2). Gaps and the second half of a
-              dual-layer game need a filler entry, which shows a box and boots that bank.
+  1.01, 2.00: names only; the Nth name boots bank N+1 (position + 2). Gaps need a filler entry, which shows
+              a box and boots that bank. Dual-layer games aren't allowed: these menus number banks by position,
+              which doesn't handle a game that takes two banks.
   3.00:       "N Name" lines; dual-layer games just leave out bank N+1.
   1.02 has no config.txt; 4.02 lists games from the drive itself (nothing to build).
 """
@@ -25,6 +26,7 @@ DOL_MD5 = {
 }
 SUPPORTED = ("1.01", "2.00", "3.00")
 CHANNELS = ("1.01", "3.00")        # menus with channel (WAD) entries
+DUAL_LAYER = ("3.00",)              # menus whose config.txt handles dual-layer games (bank numbers, not positions)
 TITLE_TYPES = {1: "downloaded channel (WiiWare, Homebrew Channel, Internet Channel)",
                2: "system channel (Photo, Mii, Shop, Forecast, News...)", 8: "hidden title"}
 # well-known channels; the region letter of some (E = USA) differs per console
@@ -226,6 +228,10 @@ def layout(version, rows):
     rows: [{'bank', 'name', 'dl'}]."""
     warn, used = [], {}
     rows = sorted(rows, key=lambda r: r["bank"])
+    dl = [r["name"] for r in rows if r["dl"]]
+    if dl and version not in DUAL_LAYER:
+        raise Abort("menu %s can't take dual-layer games (%s): it numbers banks by position in config.txt, which "
+                    "doesn't handle a game that takes two banks. Remove them, or use a 3.00 menu." % (version, ", ".join(dl)))
     for r in rows:
         if not re.fullmatch(r"[^\s/\[][^\s]*", r["name"] or ""):
             raise Abort("bad name %r: no spaces, and it can't start with '/' or '['" % r["name"])
@@ -260,12 +266,6 @@ def layout(version, rows):
             pos += 1
         out.append((r["bank"], r["name"], "game"))
         pos = r["bank"] + 1
-        if r["dl"]:
-            if r is not rows[-1]:
-                out.append((pos, FILLER, "filler"))
-                warn.append("bank %d: filler for the second layer of %s; selecting that box boots the second half "
-                            "(won't start). Put dual-layer games last to avoid it" % (pos, r["name"]))
-            pos += 1
     return out, warn
 
 
