@@ -230,9 +230,22 @@ def read_at(path, off, n, pad=True):
     return d
 
 
+def apply_patches(data, off, patches):
+    """Overlay PATCHES [(disc offset, bytes | length to zero)] on DATA (a bytearray) read from OFF."""
+    end = off + len(data)
+    for po, pd in patches:
+        n = pd if isinstance(pd, int) else len(pd)
+        lo, hi = max(off, po), min(end, po + n)
+        if lo < hi:
+            data[lo - off:hi - off] = bytes(hi - lo) if isinstance(pd, int) else pd[lo - po:hi - po]
+    return data
+
+
 def _work(job):
-    path, off, n, mode = job
+    path, off, n, mode = job[:4]
     d = read_at(path, off, n)
+    if len(job) > 4 and job[4]:                 # patches (e.g. retail -> debug re-signing)
+        d = bytes(apply_patches(bytearray(d), off, job[4]))
     if mode == 'dec':
         return decrypt(d)
     if mode == 'enc':
@@ -269,10 +282,15 @@ class Progress:
             sys.stderr.flush()
 
 
-def stream(src, off, length, mode, sink, jobs=None, label=None):
-    """Read [off, off+length) of src, transform (dec/enc/copy) in parallel, feed sink in order."""
+def stream(src, off, length, mode, sink, jobs=None, label=None, patches=None):
+    """Read [off, off+length) of src, transform (dec/enc/copy) in parallel, feed sink in order.
+    patches: [(offset in src, bytes | length to zero)] overlaid on the plain data before the transform."""
     jobs = jobs or jobs_default()
-    chunks = [(src, off + i, min(CHUNK, length - i), mode) for i in range(0, length, CHUNK)]
+
+    def mine(o, n):
+        return [(po, pd) for po, pd in (patches or ()) if po < o + n and o < po + (pd if isinstance(pd, int) else len(pd))]
+    chunks = [(src, off + i, min(CHUNK, length - i), mode, mine(off + i, min(CHUNK, length - i)))
+              for i in range(0, length, CHUNK)]
     prog = Progress(length, label or mode)
     if jobs > 1 and len(chunks) > 1:
         from collections import deque
@@ -598,7 +616,7 @@ class BankInfo:
 
 
 def build_bank(out, disc_iso, sdk_header=None, tpl1=None, tpl2=None, padding=None, jobs=None,
-               short_len=None, fix_crc=True, data_crc=None, dual_layer=False):
+               short_len=None, fix_crc=True, data_crc=None, dual_layer=False, patches=None):
     """Write an encrypted on-disk bank (out=None: compute everything, write nothing).
 
     Like Nintendo's makervm the SDK header is written last: the data CRC is accumulated
@@ -640,7 +658,7 @@ def build_bank(out, disc_iso, sdk_header=None, tpl1=None, tpl2=None, padding=Non
 
     try:
         put(encrypt(bytes(hdr)))              # placeholder, rewritten at the end
-        stream(disc_iso, 0, dl, 'encp', sink, jobs, 'encrypt disc')   # zero-pads short ISOs
+        stream(disc_iso, 0, dl, 'encp', sink, jobs, 'encrypt disc', patches)   # zero-pads short ISOs
         length = short_len
         if short_len is None:
             padding = bytes(PAD_SIZE) if padding is None else padding

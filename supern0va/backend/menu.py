@@ -96,6 +96,8 @@ def same_game(config_name, title):
 def source_info(path):
     """Check the menu source: a full-size single-layer menu disc (plain debug-signed ISO or scrambled)."""
     info = bw.inspect(path)
+    if info["kind"] == "iso_retail":
+        raise Abort("this is a retail disc, not a Starlight menu")
     if info.get("short"):
         raise Abort("short (512 MiB) menu banks aren't supported; they are 4.02 menus, which need no game list")
     if info["dual"]:

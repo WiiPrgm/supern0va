@@ -34,9 +34,8 @@ class Abort(Exception):
     pass
 
 
-RESIGN = ("This disc is retail-signed. Starlight units only boot debug-signed (dev-signed) discs, so it has to be "
-          "re-signed first, for example with GerbilSoft's rvthtool:  rvthtool extract --recrypt=debug \"%s\" debug.iso  "
-          "(retail2starlight.py in starlight_tools also removes the retail update partition). Then load the re-signed ISO.")
+RESIGN = ("This scrambled disc is retail-signed (%s). Starlight units only boot debug-signed discs; load the plain "
+          "retail ISO instead, and Build re-signs it with the debug keys.")
 
 
 def signing(view):
@@ -55,11 +54,12 @@ def signing(view):
 
 
 def inspect(path):
-    """What kind of source this is: {'kind': 'bank'|'enc_disc'|'enc_nopad'|'iso_debug', 'scrambled', 'sig', 'dual', ...}.
+    """What kind of source this is: {'kind': 'bank'|'enc_disc'|'enc_nopad'|'iso_debug'|'iso_retail', 'scrambled', 'sig', 'dual', ...}.
+    iso_retail: plain retail-signed ISO; Build re-signs it with the debug keys (resign.py).
     bank     : a .grvl (encrypted SDK header + disc + tail [+ TPLs], whole 128 KiB blocks)
     enc_disc : scrambled (3DES) disc with no 0x8000 SDK header (the 0x18000 tail may or may not be there)
     enc_nopad: scrambled SDK header + disc, but no 0x18000 tail
-    Retail-signed discs raise Abort(RESIGN)."""
+    Retail-signed scrambled discs raise Abort(RESIGN)."""
     size = os.path.getsize(path)
     head = hdd.read_at(path, 0, 0x80)
     info = _encrypted_kind(path, size)
@@ -78,12 +78,10 @@ def inspect(path):
     sig, parts = signing(v)
     if not parts:
         raise Abort("no game partition on this disc")
-    if sig == "retail":
-        raise Abort(RESIGN % os.path.basename(path))
-    if sig != "debug":
+    if sig not in ("debug", "retail"):
         raise Abort("can't tell how this disc is signed (game partition issuer: %s)" % ", ".join(p["issuer"] for p in parts))
     dual = size > hdd.DISC_SIZE + hdd.SL_SLACK or any(p["data_off"] + p["data_size"] > hdd.DISC_SIZE for p in parts)
-    return {"kind": "iso_debug", "scrambled": False, "sig": sig, "dual": dual, "id": h["id"], "title": h["title"],
+    return {"kind": "iso_debug" if sig == "debug" else "iso_retail", "scrambled": False, "sig": sig, "dual": dual, "id": h["id"], "title": h["title"],
             "size": size, "parts": parts}
 
 
@@ -262,9 +260,10 @@ def _save_stream(out, chunks, total, progress, label="build"):
     return bs.result()
 
 
-def build(src, out, name, bank, tpl1=None, tpl2=None, log=print, progress=None):
+def build(src, out, name, bank, tpl1=None, tpl2=None, log=print, progress=None, keys=None):
     """Make OUT (.grvl) and its .irvl. With tpl1/tpl2 the art is appended. Returns (grvl path, irvl path, title).
-    For a source that is already a .grvl and no art: only the .irvl is made (OUT is ignored)."""
+    For a source that is already a .grvl and no art: only the .irvl is made (OUT is ignored).
+    keys = (retail common key path, debug common key path): needed for a retail-signed ISO, re-signed on the fly."""
     hdd.PROGRESS_CB = progress
     info = inspect(src)
     art = tpl1 is not None or tpl2 is not None
@@ -289,8 +288,14 @@ def build(src, out, name, bank, tpl1=None, tpl2=None, log=print, progress=None):
             hdr = wrap_header(src, info, progress, None, log)
             blocksum, count = _save_stream(out, wrapped_chunks(src, info, hdr, tpl1, tpl2), wrapped_size(info, art), progress)
         else:
-            log("[build] scrambling %s into a %s bank" % (os.path.basename(src), "dual-layer" if info["dual"] else "single-layer"))
-            bi = hdd.build_bank(out, src, None, tpl1, tpl2, None, jobs=1, dual_layer=info["dual"])
+            patches = None
+            if info["kind"] == "iso_retail":
+                from . import resign
+                rk, dk = keys or (None, None)
+                patches = resign.build_patches(src, resign.load_key(rk, "retail"), resign.load_key(dk, "debug"), log)
+            log("[build] scrambling %s into a %s bank%s" % (os.path.basename(src), "dual-layer" if info["dual"] else "single-layer",
+                                                              ", re-signed with the debug keys" if patches else ""))
+            bi = hdd.build_bank(out, src, None, tpl1, tpl2, None, jobs=1, dual_layer=info["dual"], patches=patches)
             blocksum, count = bi.blocksum, bi.count
             log("[build] data CRC 0x%04X" % bi.data_crc)
     finally:

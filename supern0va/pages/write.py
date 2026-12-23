@@ -17,12 +17,20 @@ class WritePage(Page):
         card = Card(pad=20, spacing=14)
         card.lay.addWidget(section("Build a .grvl and .irvl"))
         form = QFormLayout(); form.setSpacing(12)
-        self.iso = QLineEdit(); self.iso.setPlaceholderText("Debug-signed Wii ISO, scrambled disc (.img/.iso) or .grvl")
+        self.iso = QLineEdit(); self.iso.setPlaceholderText("Wii ISO (retail or debug-signed), scrambled disc (.img/.iso) or .grvl")
         self.iso.editingFinished.connect(self._inspect)
         r = QHBoxLayout(); r.addWidget(self.iso, 1)
         r.addWidget(self._browse_btn(self.iso, "Wii images and banks (*.iso *.img *.grvl *.bank *.bin);;All files (*)", self._inspect))
         form.addRow("Source", r)
         self.kind = QLabel("–"); self.kind.setObjectName("Muted"); self.kind.setWordWrap(True); form.addRow("", self.kind)
+        self.retail_key = QLineEdit(); self.retail_key.setPlaceholderText("Retail common key (16 bytes, not included)")
+        self.debug_key = QLineEdit(); self.debug_key.setPlaceholderText("debug_common_key.bin (16 bytes, not included)")
+        self.keys_rows = []
+        for label, edit in (("Retail common key", self.retail_key), ("Debug common key", self.debug_key)):
+            kr = QHBoxLayout(); kr.addWidget(edit, 1); kr.addWidget(self._browse_btn(edit, "Key (*.bin);;All files (*)"))
+            lab = QLabel(label)
+            form.addRow(lab, kr)
+            self.keys_rows.append((lab, edit, kr))
         self.bank = QSpinBox(); self.bank.setRange(1, 254); self.bank.setValue(2); form.addRow("Bank", self.bank)
         self.title_edit = QLineEdit(); self.title_edit.setPlaceholderText("Name in the title sector (max 63 characters)")
         self.title_edit.setMaxLength(63); form.addRow("Title", self.title_edit)
@@ -85,6 +93,16 @@ class WritePage(Page):
         self.built_art = False     # that .grvl has the art the checkbox asks for
         self.hdd_banks = []
         self._art_toggled(False)
+        self._show_keys(False)
+        from ..backend import resign
+        self.retail_key.setText(resign.find_key(resign.RETAIL_KEY_NAMES) or "")
+        self.debug_key.setText(resign.find_key(resign.DEBUG_KEY_NAMES) or "")
+
+    def _show_keys(self, on):
+        for lab, edit, kr in self.keys_rows:
+            lab.setVisible(on)
+            for i in range(kr.count()):
+                kr.itemAt(i).widget().setVisible(on)
 
     def _browse_btn(self, edit, filt, after=None):
         btn = QPushButton("Browse…")
@@ -150,11 +168,15 @@ class WritePage(Page):
                 desc += " (short, %.2f GB)" % (k["size"] / 1e9)
         elif k["kind"] == "enc_nopad":
             desc = "Scrambled disc%s with its header, %s, missing the 0x18000 tail" % (name, sig)
+        elif k["kind"] == "iso_retail":
+            desc = ("Plain Wii disc%s, RETAIL-signed: Build re-signs it with the debug keys on the fly (and drops "
+                    "the retail update partition). Needs the retail and debug common keys." % name)
         else:
             desc = "Plain Wii disc%s, dev-signed: ready to build" % name
         if k["dual"]:
             desc += " · DUAL-LAYER (uses two banks)"
         self.kind.setText(desc)
+        self._show_keys(k["kind"] == "iso_retail")
         if k["kind"] == "bank":
             self.built, self.built_art = p, bool(k.get("has_tpl"))
         else:

@@ -59,13 +59,25 @@ Two file types, both exactly as stored on a Starlight drive:
 - **`.irvl`**: the bank's 0x200-byte title sector (name, block sum, block count) from the table at the start of the drive.
 
 **Build .grvl + .irvl** takes:
+- a plain **retail** Wii ISO, which it re-signs with the debug keys while scrambling it (v1.4.0, below);
 - a plain **debug-signed** (dev-signed) Wii ISO, which it scrambles;
 - a **scrambled** disc from older workflows, with or without the SDK header and tail; the missing parts are added;
 - a **.grvl**: Build makes its .irvl, or, with art ticked, a new .grvl with the art appended (replacing any old art).
 
 The source is checked for scrambling (by decrypting its start) and for signing (the game partition's ticket issuer).
-**Retail-signed discs are refused**: Starlight units only boot debug-signed discs, so re-sign first, for example with
-GerbilSoft's rvthtool: `rvthtool extract --recrypt=debug game.iso debug.iso`.
+
+**Retail discs (v1.4.0, no rvthtool needed).** Starlight units only boot debug-signed discs. A partition's data is
+encrypted with its own title key, and the common key only wraps that key in the ticket, so re-signing changes only
+the partition headers: the title key is re-wrapped from the retail to the debug common key, the ticket and TMD get the
+debug issuers and are re-signed (debug XS00000006 / CP00000007, the public keys rvthtool also carries), the
+certificate chain becomes the debug one, and the retail update partition is zeroed and dropped. This happens on the
+fly while the ISO is scrambled, in one pass with no extra disk space; the game data and its hashes are untouched.
+The first cluster is decrypted with the new key as a check, which also catches a wrong retail key.
+Needs the **retail common key** and the **debug common key** (16-byte files, not included; picked up automatically as
+`retail_common_key.bin` / `common_key.bin` and `debug_common_key.bin` next to the program or one folder up).
+Korean-key discs aren't supported. A scrambled retail disc is refused (load the plain ISO).
+Tested on a retail-converted copy of an SES disc: ticket and TMD come out identical to the SES original apart from
+the signatures, both signatures verify, and the built .grvl verifies. Not yet booted on a unit.
 
 Tick **Append box art and rating screen** to add the TPLs (any image is converted: box 256x256, rating 854x480).
 The default file name gets " (art)", so you can keep both versions side by side.
