@@ -73,6 +73,7 @@ UNIT        = 0x20000
 PRE_SIZE  = 0x8000
 DISC_SIZE = 0x118240000
 DL_DISC_SIZE = 0x1FB4E0000                # 8,511,160,320: Wii dual-layer image
+SL_SLACK  = 0x100000                          # plain single-layer images may run this far past DISC_SIZE
 BANK_DL   = PRE_SIZE + DL_DISC_SIZE + 0x18000   # 0x1FB500000 = 0xFDA8 blocks, spans 2 slots
 PAD_OFF   = PRE_SIZE + DISC_SIZE          # 0x118248000
 PAD_SIZE  = 0x18000
@@ -608,7 +609,9 @@ def build_bank(out, disc_iso, sdk_header=None, tpl1=None, tpl2=None, padding=Non
     if len(hdr) != PRE_SIZE:
         raise SystemExit('SDK header must be exactly 0x8000 bytes')
     disc_len = os.path.getsize(disc_iso)
-    dual = short_len is None and (dual_layer or disc_len > DISC_SIZE)
+    # SES ISOs are 0x118258000 / 0x118260000 bytes: a single-layer disc plus zero padding. Only a file
+    # clearly past the single-layer size is dual-layer; the padding beyond DISC_SIZE is not copied.
+    dual = short_len is None and (dual_layer or disc_len > DISC_SIZE + SL_SLACK)
     if short_len is None and disc_len > DL_DISC_SIZE:
         raise SystemExit(f'{disc_iso} is {disc_len:#x} bytes, larger than a dual-layer disc ({DL_DISC_SIZE:#x})')
     if dual and (tpl1 is not None or tpl2 is not None):

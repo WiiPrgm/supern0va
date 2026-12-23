@@ -46,6 +46,7 @@ ACTIONS = [
     Action("bank.replace_art", "Replace box art", "starlight.py tpl-write", True),
     Action("bank.delete", "Delete bank (clear title)", "starlight_usb/write/op10_clear_title.py", True),
     Action("bank.write_title", "Write title sector…", "starlight_usb/write/op5B_raw_sector_write.py", True),
+    Action("bank.restore_checks", "Restore a bank's block sum and count from its .irvl", "0x0D + 0x5B", True),
     Action("bank.add_game", "Add game…", "retail2starlight.py + starlight_usb/flows/write_bank.py", True),
     # slots
     Action("slot.mount", "Send to Wii (mount bank, slot 0)", "starlight_usb/slots/op04_mount_bank.py"),
@@ -54,10 +55,14 @@ ACTIONS = [
     Action("write.build_bank", "Build .grvl + .irvl", "starlight.py build"),
     Action("write.write_bank", "Write .grvl to board", "starlight_usb/flows/write_bank.py", True),
     Action("write.hdd_extract", "Extract .irvl + .grvl from an HDD image", "starlight.py rawextract"),
+    Action("write.verify", "Verify a .grvl against its .irvl", "starlight.py blocksum"),
+    Action("write.hdd_verify", "Verify HDD image banks against their table", "starlight.py blocksum HDD:BANK"),
     # menu and art
-    Action("menu.open_disc", "Open menu disc", "menurepack.py ls"),
-    Action("menu.edit_config", "Edit config.txt", "menurepack.py mkconfig/build"),
-    Action("menu.rebuild", "Rebuild menu disc", "menurepack.py build", True),
+    Action("menu.open_disc", "Open a menu disc (read its version, config.txt and art)", "menurepack.py ls/check"),
+    Action("menu.from_config", "Fill the game list from the menu's config.txt", "menurepack.py check"),
+    Action("menu.from_unit", "Fill the game list from the connected unit's banks", "0x2B titles"),
+    Action("menu.from_hdd", "Fill the game list from an HDD image's bank table", "starlight.py list"),
+    Action("menu.rebuild", "Build a menu .grvl + .irvl with the new game list", "menurepack.py mkconfig + build"),
     Action("menu.make_tpl", "Make box-art TPL from image", "ng3hdd.make_tpl / starlight.py"),
     # raw usb
     Action("usb.send_raw", "Send USB command", "starlight_usb/<group>/opXX_*.py"),

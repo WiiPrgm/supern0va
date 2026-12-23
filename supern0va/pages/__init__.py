@@ -10,7 +10,7 @@ PAGES = [  # (sidebar label, class)
     ("Banks", BanksPage),
     ("Wii", SlotsPage),
     ("Write a game", WritePage),
-    ("Menu and box art", MenuArtPage),
+    ("Menu builder", MenuArtPage),
     ("Board and firmware", BoardPage),
     ("USB commands", UsbCommandsPage),
     ("Log", LogPage),

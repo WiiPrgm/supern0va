@@ -417,11 +417,19 @@ def write_write_bank(win):
     if bank == 1:
         warn += "Bank 1 is the menu the Wii boots into. If what you write there doesn't boot, the unit won't reach a menu until bank 1 is rewritten.\n\n"
     tpl1, tpl2 = _art(pg) if wrap else (None, None)
-    bypass = pg.bypass.isChecked()
-    if bypass:
-        warn += ("Verification bypassed: the block sum and block count are sent as 0, so the board won't check the data, "
-                 "and the title sector keeps 0 there. Menu 4.02 won't list the game%s until you restore them with "
-                 "Write title… and the .irvl.\n\n" % (", and a dual-layer game won't work" if pg.info.get("dual") else ""))
+    blank = (pg.blank_sum.isChecked(), pg.blank_count.isChecked())
+    if blank[1] and pg.info.get("dual"):
+        raise RuntimeError("a dual-layer game can't be written with a blank block count: the board uses the count to "
+                           "know the game is dual-layer. Untick 'Blank block count'.")
+    if blank[0]:
+        warn += ("Blank checksum: the board won't check the data's block sum, and the title keeps 0 there "
+                 "(harmless for every menu; Restore checks puts the real value back).\n\n")
+    if blank[1]:
+        m402 = menu_402(st)
+        warn += ("Blank block count: the board won't check the number of blocks, and the title keeps 0 there.%s "
+                 "Restore checks (Banks page) puts the real value back from the .irvl.\n\n" % (
+                     "\n\nWARNING: this unit looks like it runs menu 4.02 (%s). 4.02 lists games by their block count, "
+                     "so this game WON'T APPEAR in the menu until the count is restored." % m402 if m402 else ""))
     gb = (os.path.getsize(pg.built) if pg.built else bw.wrapped_size(pg.info, tpl1 is not None or tpl2 is not None)) / 1e9
     typed, ok = QInputDialog.getText(win, "Write to board",
                                      warn + "This overwrites bank %d with \"%s\" (%.2f GB).\nType the bank number to confirm:"
@@ -437,19 +445,20 @@ def write_write_bank(win):
         try:
             if wrap:
                 return bw.write_wrapped(brd, bank, src, info, name, tpl1, tpl2, log=job.message.emit,
-                                        progress=prog, cancelled=lambda: job.cancel, bypass=bypass)
+                                        progress=prog, cancelled=lambda: job.cancel, blank=blank)
             title = bw.title_for_bank_file(path, name, bank, prog)
             return bw.write_to_board(brd, bank, path, title, log=job.message.emit,
-                                     progress=prog, cancelled=lambda: job.cancel, bypass=bypass)
+                                     progress=prog, cancelled=lambda: job.cancel, blank=blank)
         finally:
             brd.trace = trace
 
     def done(status):
         if status == 0:
             win.log("[write] bank %d written: %s" % (bank, name))
-            if bypass:
-                win.log("[write] verification was bypassed: bank %d's block sum and count are 0 on the drive. "
-                        "To restore them, use Write title… with this game's .irvl." % bank)
+            if any(blank):
+                win.log("[write] bank %d's %s left blank (0) on the drive. To put the real values back, select the "
+                        "bank on the Banks page and use Restore checks… with this game's .irvl." % (
+                            bank, " and ".join(n for n, b in zip(("block sum", "block count"), blank) if b) + (" are" if all(blank) else " is")))
         else:
             win.log("[write] the board reported a problem at finish (status %s)" % status)
         bank_refresh(win)
@@ -628,6 +637,246 @@ def bank_write_title(win):
     return s
 
 
+def menu_402(st):
+    """A description if the connected unit looks like it runs menu 4.02, else None.
+    Signs: bank 1's title mentions 4.x, or firmware 1.40 (build C), the only one that serves 4.02's box art."""
+    import re
+    t = getattr(st, "menu", None) or ""
+    if re.search(r"(menu|ver(sion)?)[ _]*4\.\d|\b4\.0\d\b", t, re.I):
+        return "bank 1 is \"%s\"" % t
+    fw = getattr(st, "firmware", None) or ""
+    if fw.startswith("1.40") or "build C" in fw:
+        return "firmware %s, the 4.02 menu's firmware" % fw
+    return None
+
+
+def bank_restore_checks(win):
+    """Put the real block sum and block count back into a bank's title sector from its .irvl (0x0D + 0x5B),
+    keeping the name the bank has now. For banks written with Blank checksum / Blank block count."""
+    import struct
+    from PySide6.QtWidgets import QFileDialog, QInputDialog
+    from .backend import hdd
+    brd, dev = _board(win)
+    sel = _selected_bank(win)
+    if not sel:
+        raise RuntimeError("select the bank on the Banks page first")
+    bank = sel["bank"]
+    path, _ = QFileDialog.getOpenFileName(win, "The .irvl of the game in bank %d" % bank, "",
+                                          "Title sector (*.irvl *.title.bin);;All files (*)")
+    if not path:
+        return None
+    t = open(path, "rb").read()
+    if len(t) < 0x100 or t[:4] != b"SES:":
+        raise RuntimeError("%s is not a title sector (must start with 'SES:')" % path)
+    bsum, cnt = struct.unpack_from("<II", t, 0x4C)
+    if not bsum or not cnt:
+        raise RuntimeError("%s has a blank block sum or count itself; rebuild the .irvl from the .grvl (Build) first" % path)
+    name = sel["title"][4:] if sel["title"].startswith("SES:") else sel["title"]
+    file_name = t[4:0x44].split(b"\0")[0].decode("latin-1")
+    title = hdd.make_title_sector(name, bank, bsum, cnt, t[0x57] == 0x08, t[:hdd.ENTRY_SIZE].ljust(hdd.ENTRY_SIZE, b"\0"))
+    note = "" if file_name == name else "\n\nNote: the .irvl is for \"%s\". Make sure it belongs to the game in this bank." % file_name
+    typed, ok = QInputDialog.getText(win, "Restore checks",
+        "Write the real checks into bank %d \"%s\"?\n\nBlock count: 0x%X   Block sum: 0x%08X   Box art flag: %s%s\n\n"
+        "They must match the data really in the bank, or it won't mount or play correctly (the board doesn't check "
+        "this command).\n\nType the bank number to confirm:"
+        % (bank, name, cnt, bsum, "yes" if t[0x57] == 8 else "no", note))
+    if not ok or typed.strip() != str(bank):
+        win.log("[restore] cancelled")
+        return None
+    s = bb.write_title_sector(brd, bank, title, dev)
+    win.log("[restore] bank %d: block sum 0x%08X, count 0x%X -> %s" % (bank, bsum, cnt, "written" if s == 0 else "reply %s" % s))
+    bank_refresh(win)
+    return s
+
+
+def _report(win, what, bad):
+    from PySide6.QtWidgets import QMessageBox
+    for b in bad:
+        win.log("[verify]   " + b)
+    if bad:
+        QMessageBox.warning(win, "Verify", "%s: %d problem(s)\n\n%s" % (what, len(bad), "\n".join(bad[:12])))
+    else:
+        win.log("[verify] %s: OK" % what)
+        QMessageBox.information(win, "Verify", "%s: OK" % what)
+
+
+def write_verify(win):
+    from .backend import write as bw
+    pg = _write_page(win)
+    src = pg.iso.text().strip()
+    path = pg.built or (src if src.lower().endswith((".grvl", ".bank")) else None)
+    if not path or not os.path.exists(path):
+        raise RuntimeError("choose a .grvl as the source (or build one) first")
+
+    def work(job):
+        return bw.verify_grvl(path, log=job.message.emit, progress=lambda d, t, l: job.progress.emit(d, t, l),
+                              cancelled=lambda: job.cancel)
+    run_job(win, "Verifying", work, lambda bad: _report(win, os.path.basename(path), bad))
+
+
+def write_hdd_verify(win):
+    from .backend import write as bw
+    pg = _write_page(win)
+    img, banks = pg.hdd.text().strip(), pg.checked_hdd_banks()
+    if not img or not pg.hdd_banks:
+        raise RuntimeError("choose an HDD image first")
+    if not banks:
+        raise RuntimeError("tick the banks to verify")
+    total = sum(b["length"] for b in pg.hdd_banks if b["bank"] in banks) or 1
+
+    def work(job):
+        bad, base = [], 0
+        for n in banks:
+            ln = next(b["length"] for b in pg.hdd_banks if b["bank"] == n)
+            bad += bw.verify_hdd_bank(img, n, log=job.message.emit, cancelled=lambda: job.cancel,
+                                      progress=lambda d, t, l, b0=base: job.progress.emit(b0 + d, total, l))
+            base += ln
+        return bad
+    run_job(win, "Verifying HDD image", work, lambda bad: _report(win, "%d bank(s)" % len(banks), bad))
+
+
+# ---------------------------------------------------------------- menu builder
+def _menu_page(win):
+    from .pages.menuart import MenuArtPage
+    return next(p for p in win.pages if isinstance(p, MenuArtPage))
+
+
+def menu_open_disc(win):
+    from .backend import menu as bm
+    pg = _menu_page(win)
+    src = pg.src.text().strip()
+    if not src or not os.path.exists(src):
+        raise RuntimeError("choose the menu disc first")
+
+    def work(job):
+        return bm.open_menu(src, log=job.message.emit, progress=lambda d, t, l: job.progress.emit(d, t, l),
+                            cancelled=lambda: job.cancel)
+
+    def done(res):
+        info, menu = res
+        pg.menu_info, pg.menu = info, menu
+        v = menu["version"]
+        kind = {"iso_debug": "plain ISO", "bank": ".grvl", "enc_disc": "scrambled rip", "enc_nopad": "scrambled rip"}[info["kind"]]
+        if v in bm.SUPPORTED:
+            pg.version.setCurrentText(v)
+            pg.info.setText("Detected menu %s (%s), %d game(s) in its config.txt, %d BOX_ files on the disc" % (
+                v, kind, len(menu["games"]), sum(1 for f in menu["files"] if f.startswith("box_"))))
+        else:
+            pg.info.setText("This is menu %s: %s" % (v, "it has no config.txt game list" if v == "1.02" else
+                            "it lists games from the drive itself; no menu rebuild is needed" if v == "4.02" else "unknown"))
+        win.log("[menu] %s: menu %s, %d game(s) in config.txt" % (os.path.basename(src), v, len(menu["games"])))
+        menu_from_config(win)
+    run_job(win, "Reading the menu disc", work, done)
+
+
+def _need_menu(pg):
+    if not pg.menu:
+        raise RuntimeError("open the menu disc first (Source → Open)")
+
+
+def menu_from_config(win):
+    pg = _menu_page(win)
+    _need_menu(pg)
+    pg.set_rows([{"bank": b, "name": n, "dl": False} for b, n in pg.menu["games"]])
+    win.log("[menu] game list: %d entries from the menu's config.txt" % len(pg.menu["games"]))
+
+
+def _match_rows(pg, found):
+    """found: [(bank, title, dl or None)]. Keep the config's name (and so its art) when it is the same game."""
+    from .backend import menu as bm
+    cfg = {b: n for b, n in (pg.menu["games"] if pg.menu else [])}
+    old = {r["bank"]: r for r in pg.rows()}
+    rows = []
+    for bank, title, dl in found:
+        if bank < 2:
+            continue
+        name = cfg.get(bank) if cfg.get(bank) and bm.same_game(cfg[bank], title) else bm.token(title)
+        prev = old.get(bank)
+        if dl is None:
+            dl = bool(prev and prev["name"] == name and prev["dl"])
+        rows.append({"bank": bank, "name": name, "dl": dl,
+                     "box": prev["box"] if prev and prev["name"] == name else None,
+                     "rating": prev["rating"] if prev and prev["name"] == name else None})
+    return rows
+
+
+def menu_from_unit(win):
+    pg = _menu_page(win)
+    st = win.state
+    if not st.banks:
+        raise RuntimeError("no game list from the unit: connect the board first")
+    rows = _match_rows(pg, [(b["bank"], b["title"], None) for b in st.banks])
+    pg.set_rows(rows)
+    win.log("[menu] game list: %d bank(s) from the connected unit. The unit doesn't report which games are "
+            "dual-layer over USB: tick Dual-layer for those." % len(rows))
+
+
+def menu_from_hdd(win):
+    from PySide6.QtWidgets import QFileDialog
+    from .backend import write as bw
+    pg = _menu_page(win)
+    p, _ = QFileDialog.getOpenFileName(win, "HDD image", "", "Disk images (*.img *.bin *.dd *.raw);;All files (*)")
+    if not p:
+        return None
+    banks = bw.hdd_banks(p)
+    rows = _match_rows(pg, [(b["bank"], b["name"], b["dual"]) for b in banks])
+    pg.set_rows(rows)
+    win.log("[menu] game list: %d bank(s) from %s" % (len(rows), os.path.basename(p)))
+
+
+def menu_rebuild(win):
+    from PySide6.QtWidgets import QFileDialog, QMessageBox
+    from .backend import menu as bm, wiidisc
+    pg = _menu_page(win)
+    _need_menu(pg)
+    if pg.menu["version"] not in bm.SUPPORTED:
+        raise RuntimeError("menu %s has no game list to rebuild" % pg.menu["version"])
+    key = pg.key.text().strip()
+    if not key or not os.path.isfile(key) or os.path.getsize(key) != 16:
+        raise RuntimeError("choose the Wii debug common key (debug_common_key.bin, 16 bytes): it's needed to re-sign "
+                           "the menu disc and isn't included with the program")
+    version, rows, title = pg.version.currentText(), pg.rows(), pg.menu_title.text().strip()
+    if not rows:
+        raise RuntimeError("the game list is empty")
+    if not title:
+        raise RuntimeError("enter a title for bank 1")
+    if version != pg.menu["version"]:
+        if QMessageBox.question(win, "Menu version", "The disc looks like menu %s, but %s is selected. The config.txt "
+                                "will use %s rules. Continue?" % (pg.menu["version"], version, version)) != QMessageBox.Yes:
+            return None
+    bm.layout(version, rows)                     # raises on bad names / double-used banks
+    src = pg.src.text().strip()
+    base = os.path.splitext(src)[0]
+    if base.endswith(".enc"):
+        base = base[:-4]
+    out, _ = QFileDialog.getSaveFileName(win, "Save menu .grvl", base + " (new list).grvl", "Starlight bank (*.grvl)")
+    if not out:
+        return None
+    if not out.lower().endswith(".grvl"):
+        out += ".grvl"
+    if os.path.abspath(out) == os.path.abspath(src):
+        raise RuntimeError("choose a different file name: the source would be overwritten")
+    wiidisc.COMMON_KEY_PATH = key
+    info, cfg = pg.menu_info, pg.menu["config"]
+
+    def work(job):
+        return bm.build_menu(src, info, out, version, rows, title, cfg, log=job.message.emit,
+                             progress=lambda d, t, l: job.progress.emit(d, t, l), cancelled=lambda: job.cancel)
+
+    def done(res):
+        grvl, irvl, warn = res
+        win.log("[menu] built %s + %s" % (grvl, os.path.basename(irvl)))
+        msg = "Built %s\n\n%s" % (os.path.basename(grvl), ("Notes:\n" + "\n".join("• " + w for w in warn) + "\n\n") if warn else "")
+        if QMessageBox.question(win, "Menu built", msg + "Open it on the Write a game page (bank 1)?") == QMessageBox.Yes:
+            wp = _write_page(win)
+            wp.iso.setText(grvl); wp.bank.setValue(1); wp.title_edit.setText(title); wp._inspect()
+            i = win.pages.index(wp)
+            win.nav.button(i).setChecked(True)
+            win.show_page(i)
+    run_job(win, "Building the menu", work, done)
+    return out
+
+
 def register(reg):
     reg.implement("board.connect", board_connect)
     reg.implement("board.state", board_state)
@@ -641,6 +890,14 @@ def register(reg):
     reg.implement("write.build_bank", write_build_bank)
     reg.implement("write.write_bank", write_write_bank)
     reg.implement("write.hdd_extract", write_hdd_extract)
+    reg.implement("write.verify", write_verify)
+    reg.implement("write.hdd_verify", write_hdd_verify)
+    reg.implement("bank.restore_checks", bank_restore_checks)
+    reg.implement("menu.open_disc", menu_open_disc)
+    reg.implement("menu.from_config", menu_from_config)
+    reg.implement("menu.from_unit", menu_from_unit)
+    reg.implement("menu.from_hdd", menu_from_hdd)
+    reg.implement("menu.rebuild", menu_rebuild)
     reg.implement("slot.mount", slot_mount)
     reg.implement("slot.unmount", slot_unmount)
     reg.implement("board.verify", board_verify)

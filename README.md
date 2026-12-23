@@ -12,9 +12,10 @@ then unplug and replug the board.
 ## What it does (v1.0.0)
 | Page | Functions |
 | --- | --- |
-| Banks | List the games on the drive (read on connect), Send to Wii, Delete (clear a bank's title), Write title sector |
+| Banks | List the games on the drive (read on connect), Send to Wii, Delete (clear a bank's title), Write title sector, Restore checks |
 | Wii | Check the Wii slot, Send to Wii, Eject |
-| Write a game | Build a .grvl (bank) + .irvl (title sector) from a debug-signed ISO or a scrambled rip, optionally with box art; extract them from an HDD image; write them to the board |
+| Write a game | Build a .grvl (bank) + .irvl (title sector) from a debug-signed ISO or a scrambled rip, optionally with box art; verify them; extract and verify banks of an HDD image; write to the board |
+| Menu builder | New game list (config.txt) and box art for a 1.01 / 2.00 / 3.00 menu disc, built into a bank-1 .grvl + .irvl |
 | Board and firmware | Unit info, read state / ID block / bank count, unlock (0x13 or TEA), lock, verify board, dump flash |
 | Log | Every command and its result |
 
@@ -77,15 +78,45 @@ renumbered for the target bank. It asks you to type the bank number, then: 0x13 
 bank's title), 128 KiB blocks on bulk OUT 0x02, 0x0D title (first 256 bytes), 0x0F finish.
 Finish status: 0 written, 1 name empty, 2 block-sum mismatch, 3 not armed, 4 block-count mismatch.
 Cancel sends 0x32 (reset the write session); the bank is then left without a title.
-**Bypass verification after writing** (v1.2.0) sends the title with the block sum (+0x4C) and block count (+0x50) set
-to 0, which makes the board skip both checks at finish. The board stores the title as sent, so the zeros stay on the
-drive: menu 4.02 won't list the game (it lists banks by their count), and a dual-layer game needs its count above
-0xF000 to work. Restore them afterwards with **Write title…** (Banks page) and the game's .irvl. When the .grvl is
-built on the fly from a scrambled disc, the real title sector is saved next to it as .irvl for that.
+**Skip the board's checks after writing** (v1.3.0): two checkboxes send the title with the **block sum** (+0x4C)
+and/or the **block count** (+0x50) set to 0, which makes the board skip that check at finish. The board stores the
+title as sent, so the zero stays on the drive:
+- a blank checksum is harmless (no menu reads it);
+- a blank block count hides the game from menu 4.02 (it lists banks by their count; the program warns when the unit
+  looks like 4.02: bank 1's name says 4.x, or firmware 1.40), and isn't allowed for dual-layer games (the board
+  needs the count to know).
+**Restore checks…** (Banks page) writes the real values back from the game's .irvl, keeping the bank's name. When
+the .grvl is built on the fly from a scrambled disc, the real title sector is saved next to it as .irvl for that.
+
+**Verify .grvl** recomputes the block sum and count of a .grvl and compares them with its .irvl (and checks that it
+decrypts to a Wii disc and how it's signed). **Verify** in the HDD image section does the same for ticked banks of an
+image against its table. Confirmed on the SESWIIFC002463 drive image (menu 4.02 bank and a game bank: OK).
 A scrambled disc missing its header or tail can also be written directly; the missing parts are added on the fly.
 Building a 4.4 GB bank takes a few minutes; writing takes as long as USB 2.0 allows.
 **Confirmed on hardware** (v0.6.5, unit 0895): a full bank written to bank 1 from a header-less scrambled rip.
 .grvl/.irvl building and HDD extraction (v1.1.0) are tested on synthetic images, not yet on hardware.
+
+## Menu builder (v1.3.0)
+Menus 1.01, 2.00 and 3.00 take their game list and box art from `config.txt` and `BOX_`/`ESRB_<name>.tpl` files on the
+menu disc (bank 1). The Menu builder rewrites them:
+1. **Source**: the menu as a debug-signed ISO, a scrambled rip or a .grvl, then **Open**. The version is detected
+   from its main.dol (1.02 has no list; 4.02 lists games from the drive, so neither needs this).
+2. **Debug common key**: `debug_common_key.bin` (16 bytes; not included). Needed to re-sign the disc.
+3. **Games**: fill from the menu's own config, the connected unit's banks, or an HDD image's table, then edit.
+   Names have no spaces; a name that matches the old config keeps its art on the disc. Tick Dual-layer for
+   dual-layer games (the unit doesn't report it over USB; an HDD image does). Choose box art / rating images for
+   new games (any image; converted to TPL).
+4. The preview shows the exact `config.txt`. 3.00 uses `N Name` lines and simply leaves out a dual-layer game's
+   second bank. 1.01 and 2.00 count banks by position, so gaps and a dual-layer game's second bank get a plain
+   "Empty" filler box (which boots that bank); put dual-layer games last to avoid it. Only banks 2-28 boot.
+5. **Build menu .grvl + .irvl** copies or descrambles the disc, replaces config.txt and the art, re-hashes and
+   re-signs it (debug CP00000007), and scrambles it into a bank-1 .grvl + .irvl. Needs about 9 GB free. It can then
+   be opened on the Write a game page (bank 1).
+Tested on the real 3.00 (Foxwoods) disc: the rebuilt partition passes every cluster hash, H3 and the debug TMD
+signature. Not yet booted in Dolphin or on a unit; keep the old menu's .grvl to write back.
+
+**Fixed in v1.3.0:** plain SES ISOs (0x118258000 / 0x118260000 bytes: disc + zero padding) were taken for
+dual-layer discs, so Build made an 8.5 GB bank. They are single-layer now.
 
 ## Wii
 **Send to Wii** mounts the selected game (or one picked from a list) on slot 0 with 0x04 (unlocking first if needed;

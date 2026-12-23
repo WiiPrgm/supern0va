@@ -55,7 +55,8 @@ class BanksPage(Page):
                 action_button("Replace art", "bank.replace_art", registry),
                 action_button("Verify sum", "bank.verify_sum", registry),
                 action_button("Delete…", "bank.delete", registry, "Danger"),
-                action_button("Write title…", "bank.write_title", registry)]
+                action_button("Write title…", "bank.write_title", registry),
+                action_button("Restore checks…", "bank.restore_checks", registry)]
         btns = [b for b in btns if not getattr(b, "unimplemented", False)]
         for i, b in enumerate(btns):
             g.addWidget(b, i // 2, i % 2)

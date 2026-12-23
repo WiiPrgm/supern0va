@@ -40,13 +40,19 @@ class WritePage(Page):
         self.bankfile = QLabel("–"); self.bankfile.setObjectName("Muted"); self.bankfile.setWordWrap(True)
         form.addRow("Output", self.bankfile)
         card.lay.addLayout(form)
-        self.bypass = QCheckBox("Bypass verification after writing (blank the block sum and block count)")
-        self.bypass.setToolTip("The board skips its end-of-write checks when these are 0, and stores them as 0.\n"
-                               "Menu 4.02 won't list a bank with count 0, and a dual-layer game needs its count.\n"
-                               "Restore them afterwards with Write title… and the .irvl.")
-        card.lay.addWidget(self.bypass)
+        self.blank_sum = QCheckBox("Blank checksum (block sum, +0x4C)")
+        self.blank_sum.setToolTip("The board skips its block-sum check when this is 0, and stores 0.\n"
+                                  "No menu reads it. Restore checks (Banks page) puts the real value back.")
+        self.blank_count = QCheckBox("Blank block count (+0x50)")
+        self.blank_count.setToolTip("The board skips its block-count check when this is 0, and stores 0.\n"
+                                    "Menu 4.02 won't list the game, and a dual-layer game can't be written this way.\n"
+                                    "Restore checks (Banks page) puts the real value back from the .irvl.")
+        bl = QHBoxLayout(); bl.addWidget(muted("Skip the board's checks after writing:"))
+        bl.addWidget(self.blank_sum); bl.addWidget(self.blank_count); bl.addStretch(1)
+        card.lay.addLayout(bl)
         b = QHBoxLayout()
         b.addWidget(action_button("Build .grvl + .irvl", "write.build_bank", registry))
+        b.addWidget(action_button("Verify .grvl", "write.verify", registry))
         b.addWidget(action_button("Write to board", "write.write_bank", registry, "Primary"))
         b.addStretch(1)
         card.lay.addLayout(b)
@@ -67,6 +73,7 @@ class WritePage(Page):
         noneb = QPushButton("Select none"); noneb.clicked.connect(lambda: self._check_all(False))
         hb.addWidget(allb); hb.addWidget(noneb)
         hb.addWidget(action_button("Extract .irvl + .grvl…", "write.hdd_extract", registry))
+        hb.addWidget(action_button("Verify", "write.hdd_verify", registry))
         hb.addStretch(1)
         hcard.lay.addLayout(hb)
         self.lay.addWidget(hcard, 1)
@@ -182,6 +189,10 @@ class WritePage(Page):
                 notes.append("TPLs")
             if b["length"] < 0x118260000:
                 notes.append("short, %d MiB" % (b["length"] >> 20))
+            if b.get("blank_count"):
+                notes.append("block count blank")
+            elif b.get("blank_sum"):
+                notes.append("block sum blank")
             if not b["fits"]:
                 notes.append("RUNS PAST THE END OF THE IMAGE")
             it = QListWidgetItem("%3d   %s   %.2f GB%s" % (b["bank"], b["name"], b["length"] / 1e9,

@@ -82,7 +82,7 @@ def inspect(path):
         raise Abort(RESIGN % os.path.basename(path))
     if sig != "debug":
         raise Abort("can't tell how this disc is signed (game partition issuer: %s)" % ", ".join(p["issuer"] for p in parts))
-    dual = size > hdd.DISC_SIZE or any(p["data_off"] + p["data_size"] > hdd.DISC_SIZE for p in parts)
+    dual = size > hdd.DISC_SIZE + hdd.SL_SLACK or any(p["data_off"] + p["data_size"] > hdd.DISC_SIZE for p in parts)
     return {"kind": "iso_debug", "scrambled": False, "sig": sig, "dual": dual, "id": h["id"], "title": h["title"],
             "size": size, "parts": parts}
 
@@ -331,7 +331,8 @@ def hdd_banks(path):
         if not e.used:
             continue
         out.append({"bank": e.n, "name": e.name[4:] if e.name.startswith("SES:") else e.name, "length": e.length,
-                    "dual": e.is_dl, "has_tpl": e.has_tpl, "fits": hdd.bank_offset(e.n) + e.length <= size})
+                    "dual": e.is_dl, "has_tpl": e.has_tpl, "fits": hdd.bank_offset(e.n) + e.length <= size,
+                    "blank_count": e.units == 0, "blank_sum": e.blocksum == 0})
     if not out:
         raise Abort("no banks in the table at the start of this image (is it a Starlight HDD image?)")
     return out
@@ -348,6 +349,8 @@ def hdd_extract(path, bank, outdir, log=print, progress=None, cancelled=None):
     if not e.used:
         raise Abort("bank %d is empty" % bank)
     name = e.name[4:] if e.name.startswith("SES:") else e.name
+    if e.units == 0:
+        raise Abort("bank %d's block count is blank (0), so its length is unknown" % bank)
     off, length = hdd.bank_offset(bank), e.length
     if off + length > os.path.getsize(path):
         raise Abort("bank %d runs past the end of the image (image too short)" % bank)
@@ -367,7 +370,7 @@ def hdd_extract(path, bank, outdir, log=print, progress=None, cancelled=None):
     return base + ".grvl"
 
 
-def write_to_board(board, bank, bank_path, title, log=print, progress=None, cancelled=None, bypass=False):
+def write_to_board(board, bank, bank_path, title, log=print, progress=None, cancelled=None, blank=(False, False)):
     """Stream a prepared bank file to the board. Returns the finish status (0 = success)."""
     size = os.path.getsize(bank_path)
     if size % BLOCK:
@@ -377,36 +380,39 @@ def write_to_board(board, bank, bank_path, title, log=print, progress=None, canc
         with open(bank_path, "rb") as f:
             for _ in range(size // BLOCK):
                 yield f.read(BLOCK)
-    return write_blocks(board, bank, blocks(), size, lambda bs: title, log, progress, cancelled, bypass)
+    return write_blocks(board, bank, blocks(), size, lambda bs: title, log, progress, cancelled, blank)
 
 
 def write_wrapped(board, bank, src, info, name, tpl1=None, tpl2=None, log=print, progress=None, cancelled=None,
-                  bypass=False):
+                  blank=(False, False)):
     """Write an encrypted disc that lacks its header/tail, adding them on the fly (no temporary file)."""
     hdr = wrap_header(src, info, progress, cancelled, log)
     has_tpl = tpl1 is not None or tpl2 is not None
     size = wrapped_size(info, has_tpl)
     log("[write] streaming header + encrypted disc + tail%s (%.2f GB)" % (" + TPLs" if has_tpl else "", size / 1e9))
     return write_blocks(board, bank, reblock(wrapped_chunks(src, info, hdr, tpl1, tpl2)), size,
-                        lambda bs: hdd.make_title_sector(name, bank, *bs.result(), has_tpl), log, progress, cancelled, bypass,
-                        save_title=irvl_path(src) if bypass else None)
+                        lambda bs: hdd.make_title_sector(name, bank, *bs.result(), has_tpl), log, progress, cancelled, blank,
+                        save_title=irvl_path(src) if any(blank) else None)
 
 
-def blank_checks(title):
-    """Title sector with the block sum (+0x4C) and block count (+0x50) zeroed: 0 = finish skips that check."""
+def blank_checks(title, blank=(True, True)):
+    """Title sector with the block sum (+0x4C) and/or block count (+0x50) zeroed: 0 = finish skips that check."""
     t = bytearray(title)
-    t[0x4C:0x54] = bytes(8)
+    if blank[0]:
+        t[0x4C:0x50] = bytes(4)
+    if blank[1]:
+        t[0x50:0x54] = bytes(4)
     return bytes(t)
 
 
-def write_blocks(board, bank, blocks, size, title_of, log=print, progress=None, cancelled=None, bypass=False,
+def write_blocks(board, bank, blocks, size, title_of, log=print, progress=None, cancelled=None, blank=(False, False),
                  save_title=None):
     """0x13, 0x0E arm, bulk blocks, 0x0D title (title_of(BlockSummer) after the data), 0x0F finish.
-    bypass: send the title with block sum and count zeroed, so finish skips both checks (and the drive keeps
-    zeros there: menu 4.02 lists banks by the count, and the board picks single/dual-layer from it on mount)."""
+    blank = (sum, count): send the title with the block sum and/or block count zeroed, so finish skips that check.
+    The drive keeps the zeros: menu 4.02 lists banks by the count, and the board picks single/dual-layer from it."""
     real_of = title_of
-    if bypass:
-        title_of = lambda bs: blank_checks(real_of(bs))
+    if any(blank):
+        title_of = lambda bs: blank_checks(real_of(bs), blank)
     probe = title_of(hdd.BlockSummer())
     if probe[4] == 0:
         raise Abort("the title has no name; the board rejects that (finish status 1)")
@@ -440,8 +446,84 @@ def write_blocks(board, bank, blocks, size, title_of, log=print, progress=None, 
             log("[write] real title sector saved to %s" % save_title)
     log("[write] sent %d blocks (block sum 0x%08X); title: block sum 0x%08X, count 0x%X%s" % (
         bs.count, bs.result()[0], *struct.unpack_from("<II", title, 0x4C),
-        "  (verification bypassed: both blank)" if bypass else ""))
+        "  (blanked: %s)" % " and ".join(n for n, b in zip(("block sum", "block count"), blank) if b) if any(blank) else ""))
     board.ctrl_out(0x0D, 0, 0, bytes(title[:0x100]))
     st = board.ctrl_in(0x0F, 0, 0, 1)[0]
     log("[write] finish (0x0F) -> %d: %s" % (st, FINISH.get(st, "unknown")))
     return st
+
+
+# ---------------------------------------------------------------- offline verify
+def sum_region(path, off, length, progress=None, cancelled=None, label="block sum"):
+    """(block sum, block count) of LENGTH bytes at OFF, as the board computes it."""
+    bs, done = hdd.BlockSummer(), 0
+    for d in _copy_chunks(path, off, length):
+        if cancelled and cancelled():
+            raise Abort("cancelled")
+        bs.feed(d); done += len(d)
+        if progress:
+            progress(done, length, label)
+    return bs.result()
+
+
+def check_title(title, bsum, count, length, label):
+    """Problems ([str]) comparing a title sector with the data's real sum/count/length."""
+    tsum, tcount = struct.unpack_from("<II", title, 0x4C)
+    bad = []
+    if tcount == 0:
+        bad.append("%s: block count is blank (0); real 0x%X" % (label, count))
+    elif tcount != count:
+        bad.append("%s: block count 0x%X, data has 0x%X" % (label, tcount, count))
+    if tsum == 0:
+        bad.append("%s: block sum is blank (0); real 0x%08X" % (label, bsum))
+    elif tsum != bsum:
+        bad.append("%s: block sum 0x%08X, data gives 0x%08X" % (label, tsum, bsum))
+    if (title[0x57] == 0x08) != hdd.length_has_tpl(length):
+        bad.append("%s: box-art flag (+0x57) says %s, length says %s" % (
+            label, "TPLs" if title[0x57] == 0x08 else "none", "TPLs" if hdd.length_has_tpl(length) else "none"))
+    if title[:4] != b"SES:":
+        bad.append("%s: doesn't start with 'SES:'" % label)
+    return bad
+
+
+def verify_grvl(path, log=print, progress=None, cancelled=None):
+    """Check a .grvl: whole 128 KiB blocks, decrypts to a Starlight bank, and matches its .irvl. Returns [problems]."""
+    size = os.path.getsize(path)
+    bad = []
+    if size % BLOCK:
+        bad.append("length 0x%X is not a whole number of 128 KiB blocks" % size)
+    try:
+        info = inspect(path)
+        if info["kind"] != "bank":
+            bad.append("not a complete bank (%s): build it into a .grvl first" % info["kind"])
+    except Abort as e:
+        bad.append(str(e))
+    bsum, count = sum_region(path, 0, size, progress, cancelled)
+    log("[verify] %s: %d blocks (0x%X), block sum 0x%08X" % (os.path.basename(path), count, count, bsum))
+    ip = irvl_path(path)
+    if os.path.exists(ip):
+        bad += check_title(open(ip, "rb").read()[:hdd.ENTRY_SIZE], bsum, count, size, os.path.basename(ip))
+    else:
+        log("[verify] no %s next to it: only the data was checked" % os.path.basename(ip))
+    return bad
+
+
+def verify_hdd_bank(img, bank, log=print, progress=None, cancelled=None):
+    """Check bank N of an HDD image against its table entry. Returns [problems]."""
+    e = hdd.read_table(img)[bank - 1]
+    if not e.used:
+        return ["bank %d is empty" % bank]
+    off = hdd.bank_offset(bank)
+    if off + e.length > os.path.getsize(img):
+        return ["bank %d runs past the end of the image" % bank]
+    t = e.raw
+    if struct.unpack_from("<I", t, 0x50)[0] == 0:
+        return ["bank %d: block count is blank (0), so its length is unknown and the data can't be checked" % bank]
+    length = e.length
+    bsum, count = sum_region(img, off, length, progress, cancelled, "bank %d" % bank)
+    head = hdd.decrypt(hdd.read_at(img, off + hdd.PRE_SIZE, 0x80))
+    bad = check_title(t, bsum, count, length, "bank %d" % bank)
+    if head[0x18:0x1C] != hdd.WII_MAGIC:
+        bad.append("bank %d: the data doesn't decrypt to a Wii disc" % bank)
+    log("[verify] bank %d \"%s\": %d blocks, block sum 0x%08X: %s" % (bank, e.name, count, bsum, "OK" if not bad else "%d problem(s)" % len(bad)))
+    return bad
