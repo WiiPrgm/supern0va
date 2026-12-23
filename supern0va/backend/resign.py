@@ -32,6 +32,10 @@ _XS_N = _XS_P * _XS_Q
 _XS_D = pow(0x10001, -1, (_XS_P - 1) * (_XS_Q - 1))
 _SHA1_DI = bytes.fromhex("3021300906052b0e03021a05000414")
 
+# IOS versions used by the games on three Starlight drives (BIOS/LPM 1.01, SESWIIFC001443, SESWIIFC002463), so
+# known to be installed on those units. Every bank also has SES's placeholder update partition (IOS4).
+SES_IOS = (9, 17, 21, 28, 33, 35, 36, 53, 55, 56)
+
 CERTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "debug_certs.bin")
 
 
@@ -100,8 +104,46 @@ def _ptable(parts):
     return bytes(hdr + body).ljust(0x100, b"\0")
 
 
-def build_patches(iso, retail_key, debug_key, log=print):
-    """Patches that turn retail-signed ISO into a debug-signed one. Raises Abort on anything unexpected."""
+def game_ios(view):
+    """IOS of each game partition (type 0)."""
+    return [p["ios"] for p in view.partitions() if p["type"] == 0]
+
+
+def _tmd_patch(view, po, ph, ios=None, debug_issuer=False):
+    """(offset, new TMD) with the debug CP issuer and/or IOS changed, re-signed with the debug CP key."""
+    tmd_size, tmd_off = struct.unpack(">I", ph[0x2A4:0x2A8])[0], struct.unpack(">I", ph[0x2A8:0x2AC])[0] * 4
+    tmd = bytearray(view.read(po + tmd_off, tmd_size))
+    if debug_issuer:
+        if bytes(tmd[0x140:0x180]).split(b"\0")[0] != RETAIL_ISSUERS[1]:
+            raise Abort("partition at 0x%X: unexpected TMD issuer %r" % (po, bytes(tmd[0x140:0x180]).split(b"\0")[0]))
+        tmd[0x140:0x180] = DEBUG_CP.ljust(0x40, b"\0")
+    elif bytes(tmd[0x140:0x180]).split(b"\0")[0] != DEBUG_CP:
+        raise Abort("partition at 0x%X: TMD issuer %r is not the debug CP" % (po, bytes(tmd[0x140:0x180]).split(b"\0")[0]))
+    if ios is not None:
+        if struct.unpack(">I", tmd[0x184:0x188])[0] != 1:
+            raise Abort("partition at 0x%X: the TMD doesn't name an IOS" % po)
+        struct.pack_into(">I", tmd, 0x188, ios)
+    tmd[0x104:0x140] = bytes(0x3C)
+    tmd[4:0x104] = wiidisc.rsa_sign_sha1(bytes(tmd[0x140:]))
+    return po + tmd_off, bytes(tmd)
+
+
+def ios_patches(iso, ios, log=print):
+    """Patches that change a debug-signed ISO's game partitions to IOS `ios` (TMD re-signed)."""
+    view = hdd.DiscView(iso)
+    out = []
+    for p in view.partitions():
+        if p["type"] != 0 or p["ios"] == ios:
+            continue
+        ph = view.read(p["offset"], 0x2C0)
+        out.append(_tmd_patch(view, p["offset"], ph, ios))
+        log("[resign] partition at 0x%X: IOS%d -> IOS%d, TMD re-signed" % (p["offset"], p["ios"], ios))
+    return out
+
+
+def build_patches(iso, retail_key, debug_key, log=print, ios=None):
+    """Patches that turn retail-signed ISO into a debug-signed one (and optionally change the game partitions'
+    IOS). Raises Abort on anything unexpected."""
     view = hdd.DiscView(iso)
     parts = view.partitions()
     patches, kept = [], []
@@ -111,6 +153,8 @@ def build_patches(iso, retail_key, debug_key, log=print):
         ph = bytearray(view.read(po, 0x2C0))
         issuer = bytes(ph[0x140:0x180]).split(b"\0")[0]
         if issuer.startswith(b"Root-CA00000002"):
+            if ios is not None and p["type"] == 0 and p["ios"] != ios:
+                patches.append(_tmd_patch(view, po, ph, ios))
             kept.append(p)
             continue
         if issuer != RETAIL_ISSUERS[0]:
@@ -140,14 +184,8 @@ def build_patches(iso, retail_key, debug_key, log=print):
         tik[4:0x104] = sign_xs(bytes(tik[0x140:]))
         patches.append((po, bytes(tik)))
         # TMD
-        tmd_size, tmd_off = struct.unpack(">I", ph[0x2A4:0x2A8])[0], struct.unpack(">I", ph[0x2A8:0x2AC])[0] * 4
-        tmd = bytearray(view.read(po + tmd_off, tmd_size))
-        if bytes(tmd[0x140:0x180]).split(b"\0")[0] != RETAIL_ISSUERS[1]:
-            raise Abort("partition at 0x%X: unexpected TMD issuer %r" % (po, bytes(tmd[0x140:0x180]).split(b"\0")[0]))
-        tmd[0x140:0x180] = DEBUG_CP.ljust(0x40, b"\0")
-        tmd[0x104:0x140] = bytes(0x3C)
-        tmd[4:0x104] = wiidisc.rsa_sign_sha1(bytes(tmd[0x140:]))
-        patches.append((po + tmd_off, bytes(tmd)))
+        new_ios = ios if (ios is not None and p["type"] == 0) else None
+        patches.append(_tmd_patch(view, po, ph, new_ios, debug_issuer=True))
         # certificate chain
         c_size, c_off = struct.unpack(">I", ph[0x2AC:0x2B0])[0], struct.unpack(">I", ph[0x2B0:0x2B4])[0] * 4
         if c_size < len(chain):
@@ -155,8 +193,8 @@ def build_patches(iso, retail_key, debug_key, log=print):
         patches.append((po + 0x2AC, struct.pack(">I", len(chain))))
         patches.append((po + c_off, chain + bytes(c_size - len(chain))))
         kept.append(p)
-        log("[resign] partition at 0x%X (type %d, %s): ticket and TMD re-signed with the debug keys, IOS%d" % (
-            po, p["type"], tid.hex(), p["ios"]))
+        log("[resign] partition at 0x%X (type %d, %s): ticket and TMD re-signed with the debug keys, IOS%d%s" % (
+            po, p["type"], tid.hex(), p["ios"], " -> IOS%d" % new_ios if new_ios is not None and new_ios != p["ios"] else ""))
     if not any(p["type"] == 0 for p in kept):
         raise Abort("no game partition left")
     if len(kept) != len(parts):

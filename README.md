@@ -79,6 +79,13 @@ Korean-key discs aren't supported. A scrambled retail disc is refused (load the 
 Tested on a retail-converted copy of an SES disc: ticket and TMD come out identical to the SES original apart from
 the signatures, both signatures verify, and the built .grvl verifies. Not yet booted on a unit.
 
+**IOS check (v1.5.0).** Every Wii game names the IOS it runs on, and a Starlight Wii only has the IOS versions
+installed at the factory (SES discs carry only a placeholder update partition, so discs can't install new ones). The
+source line shows the IOS a disc needs, and warns when no Starlight game we've seen uses it. Games on three Starlight
+drives use IOS 9, 17, 21, 28, 33, 35, 36, 53, 55 and 56. For plain ISOs (retail or debug) the **IOS** box can change it,
+as rvthtool's `--ios` does: the TMD gets the new IOS and is re-signed with the debug key. Some games run fine on a
+nearby IOS; others need features only their own IOS has. Keep the original ISO.
+
 Tick **Append box art and rating screen** to add the TPLs (any image is converted: box 256x256, rating 854x480).
 The default file name gets " (art)", so you can keep both versions side by side.
 

@@ -1,7 +1,7 @@
 import os
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QFormLayout, QLineEdit, QSpinBox, QHBoxLayout, QPushButton, QFileDialog, QLabel,
-                               QCheckBox, QListWidget, QListWidgetItem)
+                               QCheckBox, QListWidget, QListWidgetItem, QComboBox)
 from .base import Page
 from ..widgets import Card, action_button, muted, section
 
@@ -31,6 +31,9 @@ class WritePage(Page):
             lab = QLabel(label)
             form.addRow(lab, kr)
             self.keys_rows.append((lab, edit, kr))
+        self.ios = QComboBox(); self.ios.setMinimumWidth(220)
+        self.ios_lab = QLabel("IOS")
+        form.addRow(self.ios_lab, self.ios)
         self.bank = QSpinBox(); self.bank.setRange(1, 254); self.bank.setValue(2); form.addRow("Bank", self.bank)
         self.title_edit = QLineEdit(); self.title_edit.setPlaceholderText("Name in the title sector (max 63 characters)")
         self.title_edit.setMaxLength(63); form.addRow("Title", self.title_edit)
@@ -94,9 +97,28 @@ class WritePage(Page):
         self.hdd_banks = []
         self._art_toggled(False)
         self._show_keys(False)
+        self.ios_lab.setVisible(False); self.ios.setVisible(False)
         from ..backend import resign
         self.retail_key.setText(resign.find_key(resign.RETAIL_KEY_NAMES) or "")
         self.debug_key.setText(resign.find_key(resign.DEBUG_KEY_NAMES) or "")
+
+    def _fill_ios(self, k):
+        """IOS choice: keep, or (plain ISOs only) change to one the SES games use."""
+        from ..backend.resign import SES_IOS
+        self.ios.clear()
+        cur = k.get("ios") or []
+        if not cur:
+            self.ios_lab.setVisible(False); self.ios.setVisible(False)
+            return
+        self.ios.addItem("Keep IOS%s" % "/".join(map(str, cur)), None)
+        if k["kind"].startswith("iso_"):
+            for i in reversed(SES_IOS):
+                if i not in cur:
+                    self.ios.addItem("Change to IOS%d" % i, i)
+        self.ios_lab.setVisible(True); self.ios.setVisible(True)
+
+    def chosen_ios(self):
+        return self.ios.currentData() if self.ios.isVisible() else None
 
     def _show_keys(self, on):
         for lab, edit, kr in self.keys_rows:
@@ -143,6 +165,7 @@ class WritePage(Page):
         from ..backend import write as bw
         p = self.iso.text().strip()
         self.info, self.built, self.built_art = None, None, False
+        self.built_ios = None
         if not p or not os.path.exists(p):
             self.kind.setText("–"); self.bankfile.setText("–")
             return
@@ -175,8 +198,12 @@ class WritePage(Page):
             desc = "Plain Wii disc%s, dev-signed: ready to build" % name
         if k["dual"]:
             desc += " · DUAL-LAYER (uses two banks)"
+        note = bw.ios_note(k.get("ios"))
+        if note:
+            desc += "\n" + note[0].upper() + note[1:]
         self.kind.setText(desc)
         self._show_keys(k["kind"] == "iso_retail")
+        self._fill_ios(k)
         if k["kind"] == "bank":
             self.built, self.built_art = p, bool(k.get("has_tpl"))
         else:

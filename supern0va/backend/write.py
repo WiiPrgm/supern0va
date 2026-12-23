@@ -65,8 +65,9 @@ def inspect(path):
     info = _encrypted_kind(path, size)
     if info:
         info["scrambled"] = True
-        sig, _ = signing(hdd.DiscView(path, info["disc_at"], encrypted=True))
+        sig, games = signing(hdd.DiscView(path, info["disc_at"], encrypted=True))
         info["sig"] = sig
+        info["ios"] = [p["ios"] for p in games]
         if sig == "retail":
             raise Abort(RESIGN % os.path.basename(path))
         return info
@@ -81,7 +82,8 @@ def inspect(path):
     if sig not in ("debug", "retail"):
         raise Abort("can't tell how this disc is signed (game partition issuer: %s)" % ", ".join(p["issuer"] for p in parts))
     dual = size > hdd.DISC_SIZE + hdd.SL_SLACK or any(p["data_off"] + p["data_size"] > hdd.DISC_SIZE for p in parts)
-    return {"kind": "iso_debug" if sig == "debug" else "iso_retail", "scrambled": False, "sig": sig, "dual": dual, "id": h["id"], "title": h["title"],
+    return {"kind": "iso_debug" if sig == "debug" else "iso_retail", "scrambled": False, "sig": sig,
+            "ios": [p["ios"] for p in parts], "dual": dual, "id": h["id"], "title": h["title"],
             "size": size, "parts": parts}
 
 
@@ -260,13 +262,16 @@ def _save_stream(out, chunks, total, progress, label="build"):
     return bs.result()
 
 
-def build(src, out, name, bank, tpl1=None, tpl2=None, log=print, progress=None, keys=None):
+def build(src, out, name, bank, tpl1=None, tpl2=None, log=print, progress=None, keys=None, ios=None):
     """Make OUT (.grvl) and its .irvl. With tpl1/tpl2 the art is appended. Returns (grvl path, irvl path, title).
     For a source that is already a .grvl and no art: only the .irvl is made (OUT is ignored).
-    keys = (retail common key path, debug common key path): needed for a retail-signed ISO, re-signed on the fly."""
+    keys = (retail common key path, debug common key path): needed for a retail-signed ISO, re-signed on the fly.
+    ios: change the game partitions' IOS (plain ISOs only; the TMD is re-signed with the debug key)."""
     hdd.PROGRESS_CB = progress
     info = inspect(src)
     art = tpl1 is not None or tpl2 is not None
+    if ios is not None and not info["kind"].startswith("iso_") and any(i != ios for i in info.get("ios", [])):
+        raise Abort("the IOS can only be changed when building from a plain ISO")
     try:
         if info["kind"] == "bank":
             if not art:
@@ -289,10 +294,12 @@ def build(src, out, name, bank, tpl1=None, tpl2=None, log=print, progress=None, 
             blocksum, count = _save_stream(out, wrapped_chunks(src, info, hdr, tpl1, tpl2), wrapped_size(info, art), progress)
         else:
             patches = None
+            from . import resign
             if info["kind"] == "iso_retail":
-                from . import resign
                 rk, dk = keys or (None, None)
-                patches = resign.build_patches(src, resign.load_key(rk, "retail"), resign.load_key(dk, "debug"), log)
+                patches = resign.build_patches(src, resign.load_key(rk, "retail"), resign.load_key(dk, "debug"), log, ios)
+            elif ios is not None:
+                patches = resign.ios_patches(src, ios, log) or None
             log("[build] scrambling %s into a %s bank%s" % (os.path.basename(src), "dual-layer" if info["dual"] else "single-layer",
                                                               ", re-signed with the debug keys" if patches else ""))
             bi = hdd.build_bank(out, src, None, tpl1, tpl2, None, jobs=1, dual_layer=info["dual"], patches=patches)
@@ -532,3 +539,16 @@ def verify_hdd_bank(img, bank, log=print, progress=None, cancelled=None):
         bad.append("bank %d: the data doesn't decrypt to a Wii disc" % bank)
     log("[verify] bank %d \"%s\": %d blocks, block sum 0x%08X: %s" % (bank, e.name, count, bsum, "OK" if not bad else "%d problem(s)" % len(bad)))
     return bad
+
+
+def ios_note(ios_list):
+    """Short text about the IOS a disc needs, against the ones SES games used."""
+    from .resign import SES_IOS
+    if not ios_list:
+        return ""
+    bad = [i for i in ios_list if i not in SES_IOS]
+    txt = "needs IOS" + "/".join(str(i) for i in ios_list)
+    if bad:
+        return txt + (" — no Starlight game we've seen uses IOS%s, so the units may not have it installed "
+                      "(SES games use %s)" % ("/".join(map(str, bad)), ", ".join(map(str, SES_IOS))))
+    return txt + " (also used by SES games)"

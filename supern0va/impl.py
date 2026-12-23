@@ -347,7 +347,7 @@ def _art(pg):
 
 
 def write_build_bank(win, then_write=False):
-    from PySide6.QtWidgets import QFileDialog
+    from PySide6.QtWidgets import QFileDialog, QMessageBox
     from .backend import write as bw
     pg = _write_page(win)
     src = pg.iso.text().strip()
@@ -364,6 +364,13 @@ def write_build_bank(win, then_write=False):
         from .backend import resign
         keys = (pg.retail_key.text().strip(), pg.debug_key.text().strip())
         resign.load_key(keys[0], "retail"); resign.load_key(keys[1], "debug")     # fail before asking where to save
+    ios = pg.chosen_ios()
+    if ios is not None:
+        if QMessageBox.question(win, "Change IOS", "Change the game to IOS%d? It needs IOS%s.\n\nThis is what "
+                                "rvthtool's --ios does: some games run fine on a nearby IOS, others fail if they use "
+                                "something only their own IOS has. Keep the original ISO." % (
+                                    ios, "/".join(map(str, pg.info.get("ios") or [])))) != QMessageBox.Yes:
+            return None
     if pg.info["kind"] == "bank" and not art:
         out = src                                     # only the .irvl is made
     else:
@@ -381,11 +388,12 @@ def write_build_bank(win, then_write=False):
 
     def work(job):
         return bw.build(src, out, name, bank, tpl1, tpl2, log=job.message.emit,
-                        progress=lambda d, t, l: job.progress.emit(d, t, l), keys=keys)
+                        progress=lambda d, t, l: job.progress.emit(d, t, l), keys=keys, ios=ios)
 
     def done(res):
         grvl, irvl, _ = res
         pg.built, pg.built_art = grvl, art or bool(pg.info.get("has_tpl") and grvl == src)
+        pg.built_ios = ios
         pg.bankfile.setText("%s\n%s" % (grvl, irvl))
         win.log("[build] done: %s + %s" % (grvl, os.path.basename(irvl)))
         if then_write:
@@ -405,7 +413,8 @@ def write_write_bank(win):
         raise RuntimeError("choose a source first")
     want_art = pg.want_art()
     wrap = pg.info["kind"] in ("enc_disc", "enc_nopad") and not pg.built
-    ready = pg.built and (pg.built_art == want_art or (not want_art and pg.built == pg.iso.text().strip()))
+    ready = pg.built and (pg.built_art == want_art or (not want_art and pg.built == pg.iso.text().strip())) \
+        and getattr(pg, "built_ios", None) == pg.chosen_ios()
     if not wrap and not ready:
         win.log("[write] no matching .grvl yet: building it first")
         return write_build_bank(win, then_write=True)
