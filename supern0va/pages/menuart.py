@@ -99,11 +99,18 @@ class MenuArtPage(Page):
             sp = QSpinBox(); sp.setRange(*remotekeys.BANKS); sp.setValue(remotekeys.DEFAULT[key])
             self.sc_banks[key] = sp
             k.addWidget(sp)
-        self.always_drive = QCheckBox("1.02: show this list at every start (no need to hold R)")
-        self.always_drive.setChecked(True)
-        self.always_drive.setToolTip("1.02 keeps its built-in list unless R on GameCube controller 1 is held at power-on. "
-                                     "This patches main.dol so its drive-mode list (the one built here) always shows.")
-        k.addWidget(self.always_drive)
+        from ..backend import menu as _bm
+        k.addWidget(QLabel("1.02 list:"))
+        self.mode102 = QComboBox()
+        for key, label in _bm.MODES_102.items():
+            self.mode102.addItem(label, key)
+        self.mode102.setToolTip("Disc files: what 1.02 normally does. Box art and rating screens go into the disc-root "
+                                "files its table names for each position; the box count is patched only if it isn't 23.\n"
+                                "Drive mode: a leftover from the GameCube side that reads a list and art from deep in the "
+                                "game partition, only while R on GameCube controller 1 is held at boot (or always, with "
+                                "a main.dol patch).")
+        self.mode102.currentIndexChanged.connect(self.refresh_preview)
+        k.addWidget(self.mode102)
         k.addStretch(1)
         self.lay.addLayout(k)
         self.shortcuts.toggled.connect(self._shortcuts_enable)
@@ -113,16 +120,16 @@ class MenuArtPage(Page):
                                  "can't take dual-layer games. 3.00 uses the bank numbers as given and skips a dual-layer "
                                  "game's second bank. The board boots banks 2-28 only. 4.02 needs no list: it reads the "
                                  "games from the drive. Every config.txt built here is checked with a byte-for-byte copy "
-                                 "of the menu's own loader before it goes on the disc. 1.02 has no config.txt: the list "
-                                 "goes into its hidden drive mode (box art from the list, rating screens over the files of "
-                                 "its fixed table, boot = position + 2)."))
+                                 "of the menu's own loader before it goes on the disc. 1.02 has no config.txt: its boxes "
+                                 "and rating screens are disc files named by a fixed table, so a new list replaces those "
+                                 "files by position (boot = position + 2); its leftover drive mode is optional."))
         self.menu = None            # read_menu() result
         self.menu_info = None       # write.inspect() of the source
         self._fill_key()
 
     # ---- helpers
     def _shortcuts_enable(self, *_):
-        self.always_drive.setEnabled(self.version.currentText() == "1.02")
+        self.mode102.setEnabled(self.version.currentText() == "1.02")
         ok = self.version.currentText() == "3.00"
         self.shortcuts.setEnabled(ok)
         if not ok:
@@ -266,10 +273,10 @@ class MenuArtPage(Page):
         self.table.blockSignals(False)
         try:
             entries, warn = bm.layout(self.version.currentText(), self.rows())
-            drive = self.version.currentText() in bm.DRIVE
-            self.preview_title.setText("1.02 drive-mode list" if drive else "config.txt preview")
-            if drive:
-                text = bm.drive_preview(entries, self.rows(), self.menu)
+            is102 = self.version.currentText() in bm.DRIVE
+            self.preview_title.setText("1.02 list" if is102 else "config.txt preview")
+            if is102:
+                text = bm.preview_102(entries, self.rows(), self.menu, self.mode102.currentData())
             else:
                 text = bm.make_config(self.version.currentText(), entries, self.menu["config"] if self.menu else "",
                                       "built by supern0va", splash=bm.disc_splash(self.menu) or ["NintendoRacetrack"],

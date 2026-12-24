@@ -15,7 +15,7 @@ then unplug and replug the board.
 | Banks | List the games on the drive (read on connect), Send to Wii, Delete (clear a bank's title), Write title sector, Restore checks |
 | Wii | Check the Wii slot, Send to Wii, Eject |
 | Write a game | Build a .grvl (bank) + .irvl (title sector) from a debug-signed ISO or a scrambled rip, optionally with box art; verify them; extract and verify banks of an HDD image; write to the board |
-| Menu builder | New game list and box art for a 1.01 / 1.02 / 2.00 / 3.00 menu disc (1.02: its hidden drive-mode list), built into a bank-1 .grvl + .irvl; 3.00 Wii Remote shortcuts; check any config.txt with each menu's own loader |
+| Menu builder | New game list and box art for a 1.01 / 1.02 / 2.00 / 3.00 menu disc (1.02: its disc-root box/rating files by position), built into a bank-1 .grvl + .irvl; 3.00 Wii Remote shortcuts; check any config.txt with each menu's own loader |
 | Board and firmware | Unit info, read state / ID block / bank count / status bytes (0x01, 0x65, 0x6E), unlock (0x13 or TEA), lock, verify board, dump flash, patch firmware (dongle check, Send to Wii lock, real eject; NOR image), flash firmware over USB |
 | HDD image | Open an HDD image (or, on Linux, an unlocked drive): list every slot, bank info, verify, extract .irvl + .grvl, export box art; with "Allow changes": write a bank, rename, delete, clear token, restore checks, replace box art. Unlock a locked drive (ATA password from a NOR image) |
 | Log | Every command and its result |
@@ -147,21 +147,30 @@ menu disc (bank 1). The Menu builder rewrites them:
 Tested on the real 3.00 (Foxwoods) disc: the rebuilt partition passes every cluster hash, H3 and the debug TMD
 signature. Not yet booted in Dolphin or on a unit; keep the old menu's .grvl to write back.
 
-**Menu 1.02 (v1.11.0).** 1.02 has no config.txt: its list is built into main.dol. It also has a hidden "drive
-mode" list that it reads from its own disc when R on GameCube controller 1 is held at power-on, and the builder
-writes your list there:
-- Open a 1.02 disc and the table starts with its built-in 23 boxes; edit as usual.
-- Box art comes from your image, or the disc's `BOX_<name>.tpl`, or else `unknowngame.tpl`.
-- Rating screens: 1.02 picks them by position from a fixed table of file names. Your rating image, or the disc's
-  `ESRB_<name>.tpl`, is copied over the file for that position. Positions 10 and 25 share one file.
-- A box boots bank position + 2, so gaps get filler boxes, as in 1.01. There are no dual-layer games or channels,
-  and at most 34 boxes.
-- With 2–6 boxes, 1.02 repeats them to fill its carousel, and a repeated box boots the wrong bank. The builder
-  pads such a list to 7.
-- **1.02: show this list at every start** (on by default) patches main.dol (`0x8000D918` → `nop`) so the list
-  shows without holding R. Untick it to keep the built-in list as the default.
-- Checked against the real 1.02 main.dol (decode, art, patch read-back; the patch itself under emulation). Not
-  yet built from a real 1.02 disc or booted.
+**Menu 1.02 (v1.11.1).** 1.02 has no config.txt and opens no list file. Its boxes and rating screens are
+`BOX_*.tpl` / `ESRB_*.tpl` files on the disc root, named by a fixed 34-entry table in main.dol and picked by
+display position. main.dol also sets the box count: 23. The builder works the way 1.02 does:
+- Open a 1.02 disc and the table starts with its 23 stock boxes; edit as usual.
+- **Box art:** your image, or the disc's `BOX_<name>.tpl`, is copied into the file the table names for that
+  position. A stock game left in its own place isn't touched. With neither, that position keeps its stock box,
+  and the preview says so.
+- **Rating screens:** the same, with the `ESRB_` table. Positions 10 and 25 share one file in both tables
+  (MarioParty8 is listed twice).
+- **Boot:** a box boots bank position + 2, so gaps get filler boxes, as in 1.01. There are no dual-layer games or
+  channels.
+- **Box count:** for a count other than 23 (1–33), one main.dol instruction is changed (`li r0,0x18` at
+  `0x8000DA10`, count byte = boxes + 1).
+- **2–6 boxes:** 1.02 repeats them to fill its carousel, and a repeated box boots the wrong bank, so the builder
+  pads the list to 7.
+- **"1.02 list"** chooses where the list goes. **Disc files** is the default and is what 1.02 normally does. The
+  two **drive mode** choices use a leftover from the GameCube side, which reads an encrypted list and raw art from
+  deep in the game partition. It needs R held on GameCube controller 1 at power-on, or a main.dol patch for
+  "always on" (`0x8000D918` → `nop`).
+- **Checks:** the count patch was run through 1.02's own list code under emulation for 1–33 boxes, and the
+  build steps were tested in all three modes against the real 1.02 main.dol. Not yet built from a real 1.02 disc
+  or booted.
+- **Standalone:** `menurepack.py build SRC OUT --replace BOX_x.tpl=new.tpl --count102 N`; `check` reports a 1.02
+  disc's list.
 
 **3.00 Wii Remote shortcuts (v1.11.0).** 3.00 contains a button check that ships switched off. Tick **3.00: Wii
 Remote shortcuts** and holding these on Wii Remote 1 for about 1.5 s, from anywhere in the menu, boots a bank:

@@ -195,7 +195,7 @@ def read_menu(plain, log=print):
     elif text:
         splash, toks = mr.config_games(text)
         games = [(i + 2, t) for i, t in enumerate(toks)]
-    esrb_table = []
+    esrb_table, boxes = [], []
     if v == "1.02":
         from . import drivemode
         if drivemode.always_state(dol):
@@ -204,7 +204,7 @@ def read_menu(plain, log=print):
                 games = [(i + 2, boxes[i][4:-4]) for i in range(23)]   # what normal mode shows (23 boxes)
     on_disc = sorted(x[7:-4] for x in orig if x.lower().startswith("splash_") and x.lower().endswith(".tpl"))
     return {"version": v, "config": text, "files": names, "splash": splash, "games": games, "problems": issues,
-            "splash_files": on_disc, "esrb_table": esrb_table}
+            "splash_files": on_disc, "esrb_table": esrb_table, "box_table": boxes}
 
 
 def open_menu(src, log=print, progress=None, cancelled=None):
@@ -302,32 +302,50 @@ def layout(version, rows):
     return out, warn
 
 
-def drive_preview(entries, rows, menu):
-    """Text for the preview pane: what a 1.02 drive-mode build will hold."""
+def preview_102(entries, rows, menu, mode="files"):
+    """Text for the preview pane: what a 1.02 build will put where."""
     from . import drivemode
     by_name = {r["name"]: r for r in rows}
     files = (menu or {}).get("files") or set()
     esrb = (menu or {}).get("esrb_table") or []
-    out = ["1.02 drive mode (no config.txt): records in display order", "",
-           "pos bank  game                  box art                 rating screen"]
+    boxt = (menu or {}).get("box_table") or []
+    drive = mode != "files"
+    if drive:
+        head = "1.02 drive mode (leftover, list inside the partition%s)" % (
+            ", always on" if mode == "drive-always" else "; hold R on GameCube pad 1 at boot")
+    else:
+        head = "1.02 normal list: %d boxes%s; art goes into the disc files its table names" % (
+            len(entries), "" if len(entries) == drivemode.STOCK_BOXES else " (main.dol count patched; stock 23)")
+    out = [head, "", "pos bank  game                  box                                   rating screen"]
     for pos, (bank, name, kind) in enumerate(entries):
         r = by_name.get(name) if kind != "filler" else None
-        if r and r.get("box"):
-            art = os.path.basename(r["box"])
-        elif kind != "filler" and ("box_%s.tpl" % name.lower()) in files:
-            art = "BOX_%s.tpl" % name
+        tgt_box = boxt[pos] if pos < len(boxt) else "BOX table %d" % pos
+        tgt_esrb = esrb[pos] if pos < len(esrb) else "ESRB table %d" % pos
+        own_box, own_esrb = "box_%s.tpl" % name.lower(), "esrb_%s.tpl" % name.lower()
+        if kind == "filler":
+            src_box = src_rat = "filler"
         else:
-            art = "unknowngame.tpl"
-        fixed = esrb[pos] if pos < len(esrb) else "ESRB table entry %d" % pos
-        own = "esrb_%s.tpl" % name.lower()
-        if r and r.get("rating"):
-            rat = "%s -> %s" % (os.path.basename(r["rating"]), fixed)
-        elif kind != "filler" and own in files and own != fixed.lower():
-            rat = "ESRB_%s.tpl (disc) -> %s" % (name, fixed)
+            src_box = (os.path.basename(r["box"]) if r and r.get("box") else
+                       ("disc" if own_box in files else "MISSING"))
+            src_rat = (os.path.basename(r["rating"]) if r and r.get("rating") else
+                       ("disc" if own_esrb in files else "MISSING"))
+        if drive:
+            box = "slot %d <- %s" % (pos, "unknowngame.tpl" if src_box in ("MISSING", "filler") else src_box)
+        elif src_box == "disc" and own_box == tgt_box.lower():
+            box = tgt_box + " (as is)"
+        elif src_box == "MISSING":
+            box = "%s (stays: no art given)" % tgt_box
         else:
-            rat = fixed
-        out.append("%3d %4d  %-20s  %-22s  %s" % (pos, bank, (name if kind != "filler" else "(filler)")[:20], art[:22], rat))
-    out += ["", "Database: partition 0x%X, box art: 0x%X + record x 8 MiB." % (drivemode.DB_OFF, drivemode.ART_OFF)]
+            box = "%s <- %s" % (tgt_box, src_box)
+        if src_rat == "disc" and own_esrb == tgt_esrb.lower():
+            rat = tgt_esrb + " (as is)"
+        elif src_rat == "MISSING":
+            rat = "%s (stays: no rating given)" % tgt_esrb
+        else:
+            rat = "%s <- %s" % (tgt_esrb, src_rat)
+        out.append("%3d %4d  %-20s  %-36s  %s" % (pos, bank, (name if kind != "filler" else "(filler)")[:20], box, rat))
+    if drive:
+        out += ["", "Database: partition 0x%X, box art: 0x%X + record x 8 MiB." % (drivemode.DB_OFF, drivemode.ART_OFF)]
     return "\n".join(out)
 
 
@@ -349,111 +367,159 @@ def disc_splash(menu):
     return (menu.get("splash_files") or [])[:1] if menu else []
 
 
-def _build_drive(plain, out, title, menu, entries, rows, warn, tmp, keep_iso, always, log, progress):
-    """1.02: database + box art into the partition, rating screens over the fixed-table ESRB_ files, optional
-    always-on patch; then check what was written and build the bank."""
+MODES_102 = {"files": "disc files (normal)", "drive": "drive mode (hold R at boot)",
+             "drive-always": "drive mode, always on"}
+
+
+def _build_102(plain, out, title, menu, entries, rows, warn, tmp, keep_iso, mode, log, progress):
+    """1.02. mode 'files' (default, what 1.02 normally does): new contents for the disc-root BOX_/ESRB_ files that
+    its fixed tables name for each position, and the box count (one instruction) when it isn't 23. 'drive' /
+    'drive-always': the leftover drive-mode list inside the partition (drivemode.py), optionally always on.
+    Then reads back what was written and builds the bank."""
     from . import drivemode
+    if mode not in MODES_102:
+        raise Abort("unknown 1.02 mode %r" % mode)
+    drive = mode != "files"
+    if not drive and len(entries) > drivemode.MAX_NORMAL:
+        raise Abort("1.02's normal list takes at most %d boxes (%d here)" % (drivemode.MAX_NORMAL, len(entries)))
     by_name = {r["name"]: r for r in rows}
+    fill = filler_tpls(tmp) if not drive and any(k == "filler" for b, n, k in entries) else None
     with _guard(log):
         d = mr.Disc(plain, "r+b")
         dol = d.read_path("sys/main.dol")
-        if drivemode.always_state(dol) is None:
-            raise Abort("main.dol isn't the stock 1.02 menu, so the drive-mode addresses can't be trusted")
-        esrb = drivemode.tables(dol)[0]
-        puts, slots, no_art, no_rating = [], [], [], []
-        taken = {}                                        # ESRB file -> position that set it
+        if drivemode.always_state(dol) is None or drivemode.count_state(dol) is None:
+            raise Abort("main.dol isn't the stock 1.02 menu, so its addresses can't be trusted")
+        esrb, boxes = drivemode.tables(dol)
+        puts, slots, stock_box, no_rating, expect = [], [], [], [], {}
+        taken = {}                                        # target file -> position that set it
 
-        def put_rating(pos, data, what):
-            k = esrb[pos].lower()
+        def put(pos, target, data, what):
+            k = target.lower()
             if k in taken:
-                warn.append("positions %d and %d share %s (1.02's table lists it twice), so position %d shows "
-                            "position %d's rating screen" % (taken[k], pos, esrb[pos], pos, taken[k]))
+                if taken[k] != pos:
+                    warn.append("positions %d and %d share %s (1.02's table lists it twice), so position %d shows "
+                                "position %d's %s" % (taken[k], pos, target, pos, taken[k],
+                                                      "box" if k.startswith("box_") else "rating screen"))
                 return
             taken[k] = pos
-            tp = os.path.join(tmp, "rating_%d.tpl" % pos)
+            if data is None:                              # the file already holds the right picture
+                return
+            tp = os.path.join(tmp, "p%d_%s" % (pos, target))
             with open(tp, "wb") as f:
                 f.write(data)
-            puts.append((esrb[pos], tp, "put"))
+            puts.append((target, tp, "put"))
+            expect[target.lower()] = hashlib.sha1(data).hexdigest()
             if what:
-                log("[menu]   position %d: %s copied over %s (1.02 picks rating screens by position)" % (pos, what, esrb[pos]))
+                log("[menu]   position %d: %s -> %s" % (pos, what, target))
+
+        def disc_file(name):
+            _, node, _ = mr.find(d.root, name)
+            return node
+
         for pos, (bank, name, kind) in enumerate(entries):
             r = by_name.get(name) if kind != "filler" else None
-            if r and r.get("rating"):
-                put_rating(pos, bw.load_art(r["rating"], "rating"), None)
+            # rating screen: always the fixed-table file for this position
+            if kind == "filler" and fill:
+                put(pos, esrb[pos], bw.load_art(fill["rating"], "rating"), None)
+            elif r and r.get("rating"):
+                put(pos, esrb[pos], bw.load_art(r["rating"], "rating"), os.path.basename(r["rating"]))
             elif kind != "filler":
-                _, own, _ = mr.find(d.root, "ESRB_%s.tpl" % name)
+                own = disc_file("ESRB_%s.tpl" % name)
                 if own is not None and own.name.lower() == esrb[pos].lower():
-                    taken.setdefault(esrb[pos].lower(), pos)      # already the right file for this position
+                    put(pos, esrb[pos], None, None)
                 elif own is not None:
-                    put_rating(pos, d.read(own.offset, own.size), own.name)
+                    put(pos, esrb[pos], d.read(own.offset, own.size), own.name)
                 else:
                     no_rating.append("%s shows %s" % (name, esrb[pos]))
+            # box art
             art = None
-            if r and r.get("box"):
+            if kind == "filler":
+                art = bw.load_art(fill["box"], "box") if fill else None
+            elif r and r.get("box"):
+                art = bw.load_art(r["box"], "box")
+            else:
+                own = disc_file("BOX_%s.tpl" % name)
+                if own is not None and not drive and own.name.lower() == boxes[pos].lower():
+                    put(pos, boxes[pos], None, None)
+                    continue
+                if own is not None:
+                    art = d.read(own.offset, own.size)
+            if drive:
                 try:
-                    art = drivemode.art_slot(bw.load_art(r["box"], "box"))
+                    slot = drivemode.art_slot(art) if art else bytes(drivemode.ART_LEN)
                 except ValueError as e:
                     raise Abort("%s box art: %s" % (name, e))
-            elif kind != "filler":
-                _, node, _ = mr.find(d.root, "BOX_%s.tpl" % name)
-                if node is not None:
-                    try:
-                        art = drivemode.art_slot(d.read(node.offset, node.size))
-                    except ValueError:
-                        art = None
-            if art is None:
-                if kind != "filler":
-                    no_art.append(name)
-                art = bytes(drivemode.ART_LEN)                    # no TPL -> unknowngame.tpl
-            slots.append((drivemode.ART_OFF + pos * drivemode.ART_STRIDE, art))
+                if not art and kind != "filler":
+                    stock_box.append("%s (unknowngame.tpl)" % name)
+                slots.append((drivemode.ART_OFF + pos * drivemode.ART_STRIDE, slot))
+            elif art:
+                put(pos, boxes[pos], art, None if kind == "filler" else ("BOX_%s.tpl" % name if not (r and r.get("box"))
+                                                                          else os.path.basename(r["box"])))
+            else:
+                stock_box.append("%s (shows %s)" % (name, boxes[pos]))
         ranges, used_end, report = mr.plan(d, puts, [])
         for line in report:
             log("[menu]   " + line)
-        db = drivemode.build_db([n for b, n, k in entries])
-        ranges.append((drivemode.DB_OFF, drivemode.db_encode(db)))
-        ranges += slots
-        end = drivemode.ART_OFF + len(entries) * drivemode.ART_STRIDE
-        if end > d.w.nclusters * mr.CD:
-            raise Abort("this 1.02 disc's partition is too small for the drive-mode area (needs 0x%X bytes)" % end)
-        if always:
-            o, w = drivemode.always_patch(dol)
-            ranges.append((d.dol_off + o, w))
-            log("[menu] main.dol patched: the drive-mode list shows at every start (no need to hold R)")
+        end = used_end
+        if drive:
+            db = drivemode.build_db([n for b, n, k in entries])
+            ranges.append((drivemode.DB_OFF, drivemode.db_encode(db)))
+            ranges += slots
+            end = drivemode.ART_OFF + len(entries) * drivemode.ART_STRIDE
+            if end > d.w.nclusters * mr.CD:
+                raise Abort("this 1.02 disc's partition is too small for the drive-mode area (needs 0x%X bytes)" % end)
+            if mode == "drive-always":
+                o, w = drivemode.always_patch(dol)
+                ranges.append((d.dol_off + o, w))
+                log("[menu] main.dol patched: drive mode at every start (no need to hold R)")
+            else:
+                warn.append("drive mode: hold R on GameCube controller 1 from power-on until the menu starts to see "
+                            "this list; without it 1.02 shows its normal list")
+            log("[menu] menu 1.02 drive mode: %d entries, database at 0x%X" % (len(entries), drivemode.DB_OFF))
         else:
-            warn.append("to see this list, hold R on GameCube controller 1 from power-on until the menu starts; "
-                        "without it 1.02 shows its built-in list")
-        log("[menu] menu 1.02 drive mode: %d entries, database at 0x%X, %d box-art slot(s), %d rating screen(s) "
-            "replaced" % (len(entries), drivemode.DB_OFF, len(slots), len(puts)))
+            if len(entries) != drivemode.STOCK_BOXES:
+                o, w = drivemode.count_patch(dol, len(entries))
+                ranges.append((d.dol_off + o, w))
+                log("[menu] main.dol patched: %d boxes instead of 23 (li r0,%d at 0x%08X)" % (
+                    len(entries), len(entries) + 1, drivemode.COUNT_SITE))
+            log("[menu] menu 1.02 (normal list from the disc files): %d boxes, %d file(s) replaced" % (
+                len(entries), len(puts)))
         groups, old_n, new_n, csize = d.w.apply(ranges, max(used_end, end))
         d.f.close()
         log("[menu] re-hashed %d group(s), TMD re-signed (debug)" % len(groups))
         dd = mr.Disc(plain)
         try:
-            got = drivemode.db_decode(dd.read(drivemode.DB_OFF, drivemode.DB_LEN))
-            order = drivemode.display_order(got)
-            names = [got[i * drivemode.REC:i * drivemode.REC + 32].split(b"\0")[0].decode("latin-1") for i in order]
-            if names != [n.encode("latin-1", "replace")[:31].decode("latin-1") for b, n, k in entries]:
-                raise Abort("internal error: the menu would decode a different list from the written database")
-            for pos, (bank, name, kind) in enumerate(entries):
-                head = dd.read(drivemode.ART_OFF + pos * drivemode.ART_STRIDE, 4)
-                if (head == drivemode.TPL_MAGIC) != (name not in no_art and kind != "filler"):
-                    raise Abort("internal error: box-art slot %d doesn't read back as written" % pos)
-            if drivemode.always_state(dd.read_path("sys/main.dol")) != ("patched" if always else "stock"):
-                raise Abort("internal error: main.dol patch didn't read back")
-            log("[menu] checked: the menu decodes %d entries in the right order; box art and main.dol read back" % len(names))
+            dol2 = dd.read_path("sys/main.dol")
+            want_count = drivemode.STOCK_BOXES if drive else len(entries)
+            if drivemode.count_state(dol2) != want_count:
+                raise Abort("internal error: main.dol box count reads back as %s" % drivemode.count_state(dol2))
+            if drivemode.always_state(dol2) != ("patched" if mode == "drive-always" else "stock"):
+                raise Abort("internal error: main.dol drive-mode check didn't read back")
+            for target, h in expect.items():
+                node = mr.find(dd.root, target)[1]
+                if node is None or hashlib.sha1(dd.read(node.offset, node.size)).hexdigest() != h:
+                    raise Abort("internal error: %s doesn't read back as written" % target)
+            if drive:
+                got = drivemode.db_decode(dd.read(drivemode.DB_OFF, drivemode.DB_LEN))
+                names = [got[i * drivemode.REC:i * drivemode.REC + 32].split(b"\0")[0].decode("latin-1")
+                         for i in drivemode.display_order(got)]
+                if names != [n.encode("latin-1", "replace")[:31].decode("latin-1") for b, n, k in entries]:
+                    raise Abort("internal error: the menu would decode a different list from the written database")
+            log("[menu] checked: main.dol, %d replaced file(s)%s read back as written" % (
+                len(expect), " and the drive-mode list" if drive else ""))
         finally:
             _close(dd)
-    if no_art:
-        warn.append("no box art for %s: 1.02 shows unknowngame.tpl for them" % ", ".join(no_art))
+    if stock_box:
+        warn.append("no box art for %s" % ", ".join(stock_box))
     if no_rating:
         warn.append("no rating screen given, so 1.02 uses its fixed table by position: " + "; ".join(no_rating))
-    if puts and not always:
-        warn.append("the replaced ESRB_ files also change the rating screens of 1.02's built-in list")
+    if drive and puts and mode == "drive":
+        warn.append("the replaced ESRB_ files also change the rating screens of 1.02's normal list")
     grvl, irvl, _ = bw.build(plain, out, title, 1, log=log, progress=progress)
     if keep_iso:
         os.replace(plain, keep_iso)
-        log("[menu] plain menu ISO kept: %s (boot it in Dolphin, holding R on GameCube pad 1 unless the always-on "
-            "patch was used)" % keep_iso)
+        log("[menu] plain menu ISO kept: %s (boot it in Dolphin%s)" % (
+            keep_iso, ", holding R on GameCube pad 1" if mode == "drive" else ""))
     for w in warn:
         log("[menu] note: " + w)
     return grvl, irvl, warn
@@ -475,12 +541,13 @@ def filler_tpls(tmpdir):
 
 # ------------------------------------------------------------------ build
 def build_menu(src, info, out, version, rows, title, base_text="", log=print, progress=None, cancelled=None,
-               keep_iso=None, shortcuts=None, always_drive=True):
+               keep_iso=None, shortcuts=None, mode102="files"):
     """Make OUT (.grvl) + .irvl for bank 1. rows: [{'bank','name','dl','box','rating'}]; box/rating = image/TPL
     path, or None to keep the disc's BOX_/ESRB_<name>.tpl. Returns (grvl, irvl, warnings).
     keep_iso: also keep the rebuilt plain (debug-signed) menu ISO at this path, e.g. to boot it in Dolphin.
     shortcuts: 3.00 only, {'-+12','-+1','-+2'} -> bank: switch on the menu's own Wii Remote shortcuts (remotekeys).
-    always_drive: 1.02 only: patch main.dol so the drive-mode list shows without holding R."""
+    mode102: 1.02 only: 'files' (default: its normal list, from the disc-root BOX_/ESRB_ files), 'drive' or
+    'drive-always' (the leftover drive-mode list inside the partition; MODES_102)."""
     if version not in BUILDABLE:
         raise Abort("menu %s has no game list to build (only 1.01, 1.02, 2.00 and 3.00 do)" % version)
     if shortcuts is not None and version != "3.00":
@@ -499,7 +566,7 @@ def build_menu(src, info, out, version, rows, title, base_text="", log=print, pr
             raise Abort("this disc is menu %s but %s was chosen: 1.02 ignores config.txt and only 1.02 has the drive "
                         "mode, so the two can't be mixed" % (menu["version"], version))
         if version in DRIVE:
-            return _build_drive(plain, out, title, menu, entries, rows, warn, tmp, keep_iso, always_drive, log, progress)
+            return _build_102(plain, out, title, menu, entries, rows, warn, tmp, keep_iso, mode102, log, progress)
         puts, missing = [], []
         cfg = os.path.join(tmp, "config.txt")
         with open(cfg, "w", encoding="latin-1", newline="\r\n") as f:

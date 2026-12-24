@@ -1030,8 +1030,9 @@ def menu_open_disc(win):
         kind = {"iso_debug": "plain ISO", "iso_retail": "retail ISO", "bank": ".grvl", "enc_disc": "scrambled rip", "enc_nopad": "scrambled rip"}[info["kind"]]
         if v in bm.DRIVE:
             pg.version.setCurrentText(v)
-            pg.info.setText("Detected menu 1.02 (%s): no config.txt. The list below is its built-in one (%d boxes); a "
-                            "build puts your list into its hidden drive mode. %d BOX_ files on the disc" % (
+            pg.info.setText("Detected menu 1.02 (%s): no config.txt. The list below is its normal one (%d boxes, "
+                            "art from the disc files its table names); a build replaces those files by position. "
+                            "%d BOX_ files on the disc" % (
                 kind, len(menu["games"]), sum(1 for f in menu["files"] if f.startswith("box_"))))
         elif v in bm.SUPPORTED:
             pg.version.setCurrentText(v)
@@ -1204,12 +1205,12 @@ def menu_rebuild(win):
     info, cfg = pg.menu_info, pg.menu["config"]
     keep = os.path.splitext(out)[0] + " (plain).iso" if pg.keep_iso.isChecked() else None
     shortcuts = pg.shortcut_banks()
-    always_drive = pg.always_drive.isChecked()
+    mode102 = pg.mode102.currentData()
 
     def work(job):
         return bm.build_menu(src, info, out, version, rows, title, cfg, log=job.message.emit,
                              progress=lambda d, t, l: job.progress.emit(d, t, l), cancelled=lambda: job.cancel,
-                             keep_iso=keep, shortcuts=shortcuts, always_drive=always_drive)
+                             keep_iso=keep, shortcuts=shortcuts, mode102=mode102)
 
     def done(res):
         grvl, irvl, warn = res

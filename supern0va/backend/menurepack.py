@@ -413,6 +413,10 @@ def cmd_build(a):
     ranges, used_end, report = plan(disc, puts, a.remove)
     for r in report:
         print("  " + r)
+    if a.count102 is not None:
+        o, w = count102_patch(disc.read_path("sys/main.dol"), a.count102)
+        ranges.append((disc.dol_off + o, w))
+        print("  main.dol: menu 1.02 shows %d boxes (li r0,%d at 0x%08X; stock 23)" % (a.count102, a.count102 + 1, COUNT102_SITE))
     cap = disc.w.nclusters * CD
     if used_end > cap and not a.allow_grow:
         sys.exit("needs 0x%X bytes but the partition holds 0x%X; pass --allow-grow" % (used_end, cap))
@@ -457,9 +461,55 @@ def guess_version(text):
     return "3.00" if toks and toks[0].isdigit() else "1.01"
 
 
+# menu 1.02's normal list: 34 records seeded, count byte set by `li r0,N` at 0x8000DA10 (N = 24 stock, record 1 off,
+# so 23 boxes); boxes/ratings are the disc-root files named by two fixed tables, picked by display position
+COUNT102_SITE, COUNT102_STOCK = 0x8000DA10, 0x38000018
+TABLES102 = (0x800BE890, 0x800BC6B0)            # BOX_, ESRB_: 34 names, 0xFF apart
+
+
+def _dol_addr(dol, addr):
+    off = struct.unpack(">18I", dol[0:72]); adr = struct.unpack(">18I", dol[72:144]); sz = struct.unpack(">18I", dol[144:216])
+    for i in range(18):
+        if sz[i] and adr[i] <= addr < adr[i] + sz[i]:
+            return off[i] + addr - adr[i]
+    return None
+
+
+def count102(dol):
+    """Boxes menu 1.02's normal list shows, or None if this isn't a 1.02 main.dol."""
+    o = _dol_addr(dol, COUNT102_SITE)
+    if o is None or dol[o:o + 2] != b"\x38\x00" or _dol_addr(dol, TABLES102[0]) is None:
+        return None
+    t = _dol_addr(dol, TABLES102[0])
+    if not dol[t:t + 4] == b"BOX_":
+        return None
+    return struct.unpack(">H", dol[o + 2:o + 4])[0] - 1
+
+
+def tables102(dol):
+    return [[dol[_dol_addr(dol, a) + i * 0xFF:_dol_addr(dol, a) + i * 0xFF + 0xFF].split(b"\0")[0].decode("latin-1")
+             for i in range(34)] for a in TABLES102]
+
+
+def count102_patch(dol, n):
+    if count102(dol) is None:
+        sys.exit("--count102: main.dol isn't menu 1.02")
+    if not 1 <= n <= 33:
+        sys.exit("--count102: 1.02 can show 1-33 boxes")
+    return _dol_addr(dol, COUNT102_SITE), struct.pack(">I", 0x38000000 | (n + 1))
+
+
 def check(disc, version=None):
     names = {p.lower() for p, n in walk(disc.root) if not n.is_dir}
     _, cfg, _ = find(disc.root, "config.txt")
+    n102 = count102(disc.read_path("sys/main.dol")) if cfg is None else None
+    if n102 is not None:
+        boxes, esrb = tables102(disc.read_path("sys/main.dol"))
+        print("check (menu 1.02, no config.txt): normal list of %d boxes; position p = BOX_/ESRB_ file of its table, "
+              "boots bank p + 2" % n102)
+        miss = [f for p in range(n102) for f in (boxes[p], esrb[p]) if f.lower() not in names]
+        print("  %s" % ("all %d positions have their BOX_ and ESRB_ files" % n102 if not miss else "MISSING " + ", ".join(miss)))
+        return
     if cfg is None:
         print("check: no config.txt on disc")
         return
@@ -591,6 +641,7 @@ def main():
     p.add_argument("--remove", action="append", default=[])
     p.add_argument("--allow-grow", action="store_true", default=True); p.add_argument("--no-grow", dest="allow_grow", action="store_false")
     p.add_argument("--version", choices=("1.01", "2.00", "3.00"), help="config rules for the final check")
+    p.add_argument("--count102", type=int, help="menu 1.02: number of boxes its normal list shows (stock 23; patches main.dol)")
     p.set_defaults(fn=cmd_build)
     p = sp.add_parser("mkconfig"); p.add_argument("version", choices=("1.01", "2.00", "3.00")); p.add_argument("out")
     p.add_argument("--games", required=True); p.add_argument("--splash", action="append", default=[])

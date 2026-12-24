@@ -1,7 +1,13 @@
-"""Menu 1.02: the hidden "drive mode" game list (from drivemode102.py, starlight_tools).
+"""Menu 1.02: its normal list (disc-root files) and its hidden "drive mode" (from drivemode102.py, starlight_tools).
 
-1.02 has no config.txt. Its normal list is built into main.dol. Held at boot, R on GameCube controller 1 switches to
-"drive mode", which reads a list from the menu disc itself (traced, FORMAT.md "Menus"):
+Normal mode (what 1.02 does by default) opens no list file. main.dol seeds 34 records, sets the count byte to 24 and
+switches record 1 off (0x8000DA10-0x8000DA20), so 23 boxes show, in record order. Box art and rating screens are
+the files on the disc root named by two fixed 34-entry tables in main.dol, picked by display position:
+BOX_<table[p]>.tpl / ESRB_<table[p]>.tpl. Box p boots bank p + 2. So a new list = new contents for those files,
+plus (for a count other than 23) one instruction: `li r0,0x18` at 0x8000DA10 -> `li r0,n+1` (record 1 stays off).
+
+Drive mode is a leftover from the GameCube/NG3 side. Held at boot, R on GameCube controller 1 switches to it, and it
+reads an encrypted list and raw art from deep in the game partition (traced, FORMAT.md "Menus"):
   - database: 0x20000 bytes at game-partition data offset 0xAF000000, 256 records of 512 bytes, stored so that
     the menu's decode (XOR the NG3 tweak for sectors 0-255, then single-DES ENCRYPT with K1) gives the plain records;
   - box art: a 0x555C0-byte box TPL at 0xAF400000 + record * 8 MiB, used as is (no valid TPL -> unknowngame.tpl);
@@ -22,6 +28,10 @@ ART_STRIDE = 0x800000
 ART_LEN = 0x555C0
 TPL_MAGIC = b"\x00\x20\xaf\x30"
 MAX_ENTRIES = 34                 # positions past 33 have no ESRB name: selecting them hangs the menu
+MAX_NORMAL = 33                  # normal mode: count byte n + 1 with record 1 off, 34 seeded records
+COUNT_SITE = 0x8000DA10          # li r0,0x18 (count byte 24 -> 23 boxes)
+COUNT_ORIG = 0x38000018
+STOCK_BOXES = 23
 ESRB_TABLE = 0x800BC6B0          # 34 x 0xFF names, by display position
 BOX_TABLE = 0x800BE890
 ALWAYS_SITE = 0x8000D918         # beq 0x8000D924 (skip "files = 0" when R isn't held)
@@ -146,3 +156,22 @@ def art_slot(tpl):
     if len(tpl) > ART_LEN:
         raise ValueError("box TPL is 0x%X bytes; the slot holds 0x%X" % (len(tpl), ART_LEN))
     return tpl + bytes(ART_LEN - len(tpl))
+
+
+def count_state(dol):
+    """Boxes normal mode shows (23 stock), or None if the instruction isn't the expected `li r0,N`."""
+    try:
+        o = _dol_off(dol, COUNT_SITE)
+    except ValueError:
+        return None
+    w = struct.unpack(">I", dol[o:o + 4])[0]
+    return (w & 0xFFFF) - 1 if w >> 16 == 0x3800 and 2 <= (w & 0xFFFF) <= MAX_NORMAL + 1 else None
+
+
+def count_patch(dol, n):
+    """(offset in main.dol, 4 bytes) that make normal mode show n boxes (records 0, 2 .. n, positions 0 .. n-1)."""
+    if count_state(dol) is None or always_state(dol) is None:
+        raise ValueError("main.dol isn't the stock 1.02 menu (no box count at 0x%08X)" % COUNT_SITE)
+    if not 1 <= n <= MAX_NORMAL:
+        raise ValueError("1.02 can show 1-%d boxes, not %d" % (MAX_NORMAL, n))
+    return _dol_off(dol, COUNT_SITE), struct.pack(">I", 0x38000000 | (n + 1))
