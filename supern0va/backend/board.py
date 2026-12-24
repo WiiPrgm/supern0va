@@ -34,6 +34,15 @@ def read_state(board, dev=False):
     return v, ("ready" if v == STATE_READY else "not ready")
 
 
+def read_status_regs(board, dev=False):
+    """Read-only status bytes: 0x01 mode byte 0xB281 (1), 0x65 bytes 0xB73B/0xB73C (2),
+    0x6E low 16 bits of the write accumulator (2; the block sum so far during a write)."""
+    mode = board.ctrl_in(0x01, 0, 0, 1)[0]
+    r65 = bytes(board.ctrl_in(0x65, 0, 0, 2))
+    acc = int.from_bytes(bytes(board.ctrl_in(0x6E, 0, 0, 2)), "little")
+    return {"mode": mode, "b73b": r65[0], "b73c": r65[1], "accumulator": acc}
+
+
 def read_bank_count(board, dev=False):
     """0x11: bank count 0xB492 (valid banks are below this)."""
     return board.ctrl_in(0x11, 0, 0, 1)[0]

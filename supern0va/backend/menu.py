@@ -304,14 +304,16 @@ def filler_tpls(tmpdir):
 
 
 # ------------------------------------------------------------------ build
-def build_menu(src, info, out, version, rows, title, base_text="", log=print, progress=None, cancelled=None):
+def build_menu(src, info, out, version, rows, title, base_text="", log=print, progress=None, cancelled=None,
+               keep_iso=None):
     """Make OUT (.grvl) + .irvl for bank 1. rows: [{'bank','name','dl','box','rating'}]; box/rating = image/TPL
-    path, or None to keep the disc's BOX_/ESRB_<name>.tpl. Returns (grvl, irvl, warnings)."""
+    path, or None to keep the disc's BOX_/ESRB_<name>.tpl. Returns (grvl, irvl, warnings).
+    keep_iso: also keep the rebuilt plain (debug-signed) menu ISO at this path, e.g. to boot it in Dolphin."""
     if version not in SUPPORTED:
         raise Abort("menu %s has no game list to build (only 1.01, 2.00 and 3.00 do)" % version)
     entries, warn = layout(version, rows)
     outdir = os.path.dirname(os.path.abspath(out))
-    need = 2 * hdd.DISC_SIZE
+    need = (3 if keep_iso else 2) * hdd.DISC_SIZE
     if shutil.disk_usage(outdir).free < need:
         raise Abort("not enough space: about %.1f GB needed in %s" % (need / 1e9, outdir))
     tmp = tempfile.mkdtemp(prefix="supern0va-menu-", dir=outdir)
@@ -373,6 +375,9 @@ def build_menu(src, info, out, version, rows, title, base_text="", log=print, pr
             finally:
                 _close(dd)
         grvl, irvl, _ = bw.build(plain, out, title, 1, log=log, progress=progress)
+        if keep_iso:
+            os.replace(plain, keep_iso)
+            log("[menu] plain menu ISO kept: %s (boot it in Dolphin to check the menu)" % keep_iso)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     for w in warn:

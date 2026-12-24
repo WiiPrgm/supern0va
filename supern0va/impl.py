@@ -158,6 +158,14 @@ def board_state(win, quiet=False):
     return v
 
 
+def board_status_regs(win):
+    brd, dev = _board(win)
+    r = bb.read_status_regs(brd, dev)
+    win.log("[status] 0x01 mode byte 0x%02X · 0x65 -> 0x%02X 0x%02X · 0x6E write accumulator 0x%04X" % (
+        r["mode"], r["b73b"], r["b73c"], r["accumulator"]))
+    return r
+
+
 def board_bank_count(win, quiet=False):
     brd, dev = _board(win)
     n = bb.read_bank_count(brd, dev)
@@ -907,10 +915,12 @@ def menu_rebuild(win):
         raise RuntimeError("choose a different file name: the source would be overwritten")
     wiidisc.COMMON_KEY_PATH = key
     info, cfg = pg.menu_info, pg.menu["config"]
+    keep = os.path.splitext(out)[0] + " (plain).iso" if pg.keep_iso.isChecked() else None
 
     def work(job):
         return bm.build_menu(src, info, out, version, rows, title, cfg, log=job.message.emit,
-                             progress=lambda d, t, l: job.progress.emit(d, t, l), cancelled=lambda: job.cancel)
+                             progress=lambda d, t, l: job.progress.emit(d, t, l), cancelled=lambda: job.cancel,
+                             keep_iso=keep)
 
     def done(res):
         grvl, irvl, warn = res
@@ -948,6 +958,7 @@ def register(reg):
     reg.implement("menu.from_hdd", menu_from_hdd)
     reg.implement("menu.rebuild", menu_rebuild)
     reg.implement("menu.add_channel", menu_add_channel)
+    reg.implement("board.status_regs", board_status_regs)
     reg.implement("slot.mount", slot_mount)
     reg.implement("slot.unmount", slot_unmount)
     reg.implement("board.verify", board_verify)

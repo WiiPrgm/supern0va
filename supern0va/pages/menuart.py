@@ -79,6 +79,9 @@ class MenuArtPage(Page):
 
         b = QHBoxLayout()
         b.addWidget(action_button("Build menu .grvl + .irvl", "menu.rebuild", registry, "Primary"))
+        from PySide6.QtWidgets import QCheckBox
+        self.keep_iso = QCheckBox("Also keep the plain ISO (to test in Dolphin first; +4.4 GB)")
+        b.addWidget(self.keep_iso)
         b.addStretch(1)
         self.lay.addLayout(b)
         self.lay.addWidget(muted("1.01 and 2.00 boot bank = position in the list + 2, so gaps get a filler box, and they "

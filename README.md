@@ -16,7 +16,7 @@ then unplug and replug the board.
 | Wii | Check the Wii slot, Send to Wii, Eject |
 | Write a game | Build a .grvl (bank) + .irvl (title sector) from a debug-signed ISO or a scrambled rip, optionally with box art; verify them; extract and verify banks of an HDD image; write to the board |
 | Menu builder | New game list (config.txt) and box art for a 1.01 / 2.00 / 3.00 menu disc, built into a bank-1 .grvl + .irvl |
-| Board and firmware | Unit info, read state / ID block / bank count, unlock (0x13 or TEA), lock, verify board, dump flash |
+| Board and firmware | Unit info, read state / ID block / bank count / status bytes (0x01, 0x65, 0x6E), unlock (0x13 or TEA), lock, verify board, dump flash |
 | Log | Every command and its result |
 
 Retail-signed discs must be re-signed with the debug keys first (for example with GerbilSoft's rvthtool).
@@ -138,7 +138,9 @@ menu disc (bank 1). The Menu builder rewrites them:
    the menu only launches it (Nintendo's OSLaunchTitle). In 1.01 a channel uses up its bank's place in the list,
    so it can fill a gap instead of an Empty box.
 5. **Build menu .grvl + .irvl** copies or descrambles the disc, replaces config.txt and the art, re-hashes and
-   re-signs it (debug CP00000007), and scrambles it into a bank-1 .grvl + .irvl. Needs about 9 GB free. It can then
+   re-signs it (debug CP00000007), and scrambles it into a bank-1 .grvl + .irvl. Tick **Also keep the plain ISO**
+   (v1.7.0) to keep the rebuilt, debug-signed menu disc as `<name> (plain).iso` too, so you can boot it in Dolphin
+   before writing it to a unit. Needs about 9 GB free. It can then
    be opened on the Write a game page (bank 1).
 Tested on the real 3.00 (Foxwoods) disc: the rebuilt partition passes every cluster hash, H3 and the debug TMD
 signature. Not yet booted in Dolphin or on a unit; keep the old menu's .grvl to write back.

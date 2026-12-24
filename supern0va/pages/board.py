@@ -21,6 +21,7 @@ class BoardPage(Page):
         g.addWidget(action_button("Read state", "board.state", registry), 0, 0)
         g.addWidget(action_button("Read ID block", "board.id_block", registry), 0, 1)
         g.addWidget(action_button("Read bank count", "board.bank_count", registry), 1, 0)
+        g.addWidget(action_button("Read status bytes", "board.status_regs", registry), 1, 1)
         info.lay.addLayout(g)
         info.lay.addStretch(1)
         row.addWidget(info, 1)
