@@ -2,10 +2,17 @@
 
 How the check works (same design in every build, different addresses):
   * One RAM byte is the "dongle authorized" flag: 0 = serve, nonzero = refuse. 27 Wii drive-command handlers each do
-    `MOVB RL4,[flag]; JMPR cc_NZ,<error 0xAC>`, and build A also checks it on the mount path (`CMPB RL4,#1`).
+    `MOVB RL4,[flag]; JMPR cc_NZ,<error 0xAC>`. Builds A, C and D also hold HDD bring-up on it: the drive-init state
+    machine waits before IDENTIFY DEVICE (ATA 0xEC) while the flag is 1 and ID byte 0x401E is 2 (C/D: or 3)
+    (A 0x21624, C 0x32784, D 0x3230C). Build B (0.70) shipped without that wait.
   * Only the dongle UART state machine writes it: some sites clear it (from ZEROS), the rest set it to 1 with
     `E1 18 F7 F8 lo hi` = `MOVB RL4,#1; MOVB [flag],RL4`. In builds C and D the handshake reset itself sets it to 1,
-    so those boards refuse everything until a dongle answers.
+    and it runs at start-up before the main loop, so without a dongle the HDD never initialises: command 0x02 stays 0
+    and every command behind the ready guard refuses.
+  * The C/D `FD00.10` tests are NOT a second dongle check. In C, FD00.10 is "drive init finished" (build A's FD00.4),
+    one term of the standard ready guard (unlocked, .9, !.8, .10, error 0xB832 == 0, drive state 6). In D it is the
+    drive-timeout bit (0xAC ticks) that makes the main loop restart drive init. Neither reads the dongle flag; both
+    only follow from the bring-up wait above, which the patch already opens.
 The patch changes each `E1 18` to `E1 08` (`MOVB RL4,#0`), so the flag can never become nonzero. RL4 is overwritten or the
 routine returns right after every one of those stores (checked in all four builds), nothing else writes the flag (no word
 write covers it, no pointer to it), and the HDD unlock / X-Wall 3DES / serving code is untouched. Then the app checksum
@@ -21,16 +28,17 @@ import hashlib, os, struct, sys
 BUILDS = {
     "A": dict(version="0.76", units="056, 175, 628, 895, 1192", header=0x10000, flag=0xBAC3,
               sites=(0x2495C, 0x249B0, 0x24C74, 0x24CE4, 0x24D26), clears=2, fp="4ee644ce14819281",
-              note="also checks the flag on the mount path (0x21624)"),
+              note="HDD bring-up also waits on the flag (0x21624); the patch opens it"),
     "B": dict(version="0.70", units="085", header=0x10000, flag=0xBAC3,
               sites=(0x24650, 0x24968, 0x249D8, 0x24A1A), clears=3, fp="0915174afe3061d2",
-              note="mount-path check already removed by SES, so bank 1 boots without a dongle; games still need it"),
+              note="no HDD bring-up wait in this build, so bank 1 boots without a dongle; games still need it"),
     "C": dict(version="1.40", units="1327, 1443", header=0x30000, flag=0xBAF9,
               sites=(0x360B6, 0x360DE, 0x36130, 0x363C2, 0x36432, 0x36472), clears=1, fp="b3ffa12f485071d0",
-              note="the handshake reset sets the flag to 1; separate FD00.10 tests (11) are untraced"),
+              note="start-up sets the flag to 1 and HDD bring-up waits on it (0x32784), so without the patch the "
+                   "drive never initialises; FD00.10 is 'drive init done', not a dongle check"),
     "D": dict(version="1.28", units="HT081 (Hotel)", header=0x30000, flag=0xBACD,
               sites=(0x352B8, 0x352E0, 0x35332, 0x355C4, 0x35634, 0x35674), clears=1, fp="61ead23bb39c5f7f",
-              note="same code as C up to 0x2FFFF; one FD00.10 test, untraced"),
+              note="as C (HDD bring-up waits at 0x3230C); FD00.10 is the drive-timeout restart bit, not a dongle check"),
 }
 NOR_SIZE = 0x80000
 

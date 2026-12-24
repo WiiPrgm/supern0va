@@ -168,8 +168,13 @@ turns each of those into `MOVB RL4,#0`, then repairs the app checksum header. No
 Safety rules built in: only images whose code matches one of these builds byte for byte are patched (anything else
 is refused); the checksum must be valid before patching; already-patched images are recognised; the original file is
 never changed. Flash the copy **to the same unit** (the ID block holds its serial) with a **hardware programmer**, and
-keep the original. Not tested on hardware yet. Builds C and D also have untraced `FD00.10` tests that might be a second
-check. For unit 056 the output is identical to the earlier hand-made NODONGLE image.
+keep the original. Not tested on hardware yet. For unit 056 the output is identical to the earlier hand-made NODONGLE
+image.
+
+On builds A, C and D the dongle flag also holds HDD start-up (the drive is never identified while the flag is set),
+so on 1.40/1.28 boards with no dongle the HDD never comes up. The patch removes that too. The `FD00.10` tests in C and D
+are not a second dongle check: in C the bit means "drive init finished", in D it is the drive-timeout restart bit.
+(v1.8.1)
 
 ## Wii
 **Send to Wii** mounts the selected game (or one picked from a list) on slot 0 with 0x04 (unlocking first if needed;
