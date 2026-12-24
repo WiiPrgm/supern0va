@@ -6,7 +6,7 @@ Pipeline (each step streams; needs about 2 x 4.4 GB free next to the output):
   2. menurepack: replace config.txt, add BOX_/ESRB_ TPLs, re-hash and re-sign (debug CP00000007, debug common key)
   3. write.build: scramble into OUT.grvl + OUT.irvl (bank 1); the plain copy is deleted
 
-config.txt rules per menu (see FORMAT.md "Menus"):
+config.txt rules per menu (see FORMAT.md "Menus"; menucfg.py copies each menu's loader byte for byte):
   1.01, 2.00: names only; the Nth name boots bank N+1 (position + 2). Gaps need a filler entry, which shows
               a box and boots that bank. Dual-layer games aren't allowed: these menus number banks by position,
               which doesn't handle a game that takes two banks.
@@ -14,7 +14,7 @@ config.txt rules per menu (see FORMAT.md "Menus"):
   1.02 has no config.txt; 4.02 lists games from the drive itself (nothing to build).
 """
 import contextlib, hashlib, io, os, re, shutil, sys, tempfile
-from . import hdd, menurepack as mr, write as bw
+from . import hdd, menucfg, menurepack as mr, write as bw
 from .write import Abort
 
 DOL_MD5 = {
@@ -171,7 +171,8 @@ def read_menu(plain, log=print):
         d = mr.Disc(plain)
         try:
             dol = d.read_path("sys/main.dol")
-            names = {p.split("/")[-1].lower() for p, n in mr.walk(d.root) if not n.is_dir}
+            orig = [p.split("/")[-1] for p, n in mr.walk(d.root) if not n.is_dir]
+            names = {x.lower() for x in orig}
             _, cfg, _ = mr.find(d.root, "config.txt")
             text = d.read(cfg.offset, cfg.size).decode("latin-1") if cfg else ""
         finally:
@@ -180,16 +181,20 @@ def read_menu(plain, log=print):
     if not v:
         v = "3.00" if b"funmenu_ver_3" in dol else (mr.guess_version(text) if text else None)
         log("[menu] unknown main.dol (md5 %s); guessing menu %s from its contents" % (hashlib.md5(dol).hexdigest(), v))
-    splash, toks = mr.config_games(text)
-    games = []
-    if v == "3.00" or (toks and toks[0].isdigit()):
-        it = iter(toks)
-        for t in it:
-            if t.isdigit():
-                games.append((int(t), next(it, "?")))
-    else:
+    splash, games, issues = [], [], []
+    if text and v in ("1.01", "2.00", "3.00", "4.02"):
+        r = menucfg.parse(v, text)
+        splash = [s[7:-4] for s in r["splash"]]
+        games = [(e["slot"], e["name"]) for e in r["entries"]]
+        issues = menucfg.problems(v, text)
+        for p in issues:
+            log("[menu] this menu's own config.txt: " + p)
+    elif text:
+        splash, toks = mr.config_games(text)
         games = [(i + 2, t) for i, t in enumerate(toks)]
-    return {"version": v, "config": text, "files": names, "splash": splash, "games": games}
+    on_disc = sorted(x[7:-4] for x in orig if x.lower().startswith("splash_") and x.lower().endswith(".tpl"))
+    return {"version": v, "config": text, "files": names, "splash": splash, "games": games, "problems": issues,
+            "splash_files": on_disc}
 
 
 def open_menu(src, log=print, progress=None, cancelled=None):
@@ -233,8 +238,13 @@ def layout(version, rows):
         raise Abort("menu %s can't take dual-layer games (%s): it numbers banks by position in config.txt, which "
                     "doesn't handle a game that takes two banks. Remove them, or use a 3.00 menu." % (version, ", ".join(dl)))
     for r in rows:
-        if not re.fullmatch(r"[^\s/\[][^\s]*", r["name"] or ""):
-            raise Abort("bad name %r: no spaces, and it can't start with '/' or '['" % r["name"])
+        p = menucfg.name_problem(r["name"] or "")
+        if p:
+            nm = r["name"] or ""
+            raise Abort("bad name %r: %s" % (nm if len(nm) <= 40 else nm[:40] + "...", p))
+        if r["name"].startswith("WAD") and not parse_wad_name(r["name"]):
+            raise Abort("%s: 1.01 and 3.00 treat every name starting with WAD as a channel (WAD + 4-character "
+                        "title code + _label); rename the game" % r["name"])
         for b in (r["bank"], r["bank"] + 1) if r["dl"] else (r["bank"],):
             if b in used:
                 raise Abort("bank %d is used twice (%s and %s)" % (b, used[b], r["name"]))
@@ -269,24 +279,22 @@ def layout(version, rows):
     return out, warn
 
 
-def make_config(version, entries, base_text="", comment=None):
-    """config.txt text. Keeps the base's [SPLASHSCREENS] section and trailing '//ALL GAMES' block."""
-    old = (base_text or "").replace("\r\n", "\n")
-    i, j = old.find("[SPLASHSCREENS]"), old.find("[GAMES]")
-    splash = old[i:j].rstrip("\n") + "\n" if i >= 0 and j > i else "[SPLASHSCREENS]\n"
-    k = old.find("//ALL GAMES")
-    tail = "\n\n" + old[k:].rstrip("\n") + "\n" if k >= 0 else ""
-    lines = [splash, "\n[GAMES]\n"]
-    if comment:
-        lines.append("//%s\n" % comment)
-    for bank, name, kind in entries:
-        if version == "3.00":
-            lines.append("%d %s\n" % (bank, name))
-            if kind == "game_dl":
-                lines.append("//%d (second layer of %s)\n" % (bank + 1, name))
-        else:
-            lines.append("%s\n" % name)
-    return "".join(lines) + tail
+def make_config(version, entries, base_text="", comment=None, splash=None, warn=None):
+    """config.txt text. Keeps the base's [SPLASHSCREENS] section (comments too; at most two names) and the comment
+    lines of its '//ALL GAMES' block, and always closes the list with [END]. splash: names to use if the base has
+    none. Checked against the menu's own loader (menucfg); notes go to warn."""
+    try:
+        text, notes = menucfg.write_config(version, entries, base_text, comment, fallback=splash)
+    except ValueError as e:
+        raise Abort(str(e))
+    if warn is not None:
+        warn.extend(notes)
+    return text
+
+
+def disc_splash(menu):
+    """A splash screen name from the SPLASH_*.tpl files on a menu disc, for a base config.txt that names none."""
+    return (menu.get("splash_files") or [])[:1] if menu else []
 
 
 def filler_tpls(tmpdir):
@@ -324,7 +332,8 @@ def build_menu(src, info, out, version, rows, title, base_text="", log=print, pr
         puts, missing = [], []
         cfg = os.path.join(tmp, "config.txt")
         with open(cfg, "w", encoding="latin-1", newline="\r\n") as f:
-            f.write(make_config(version, entries, base_text or menu["config"], "built by supern0va"))
+            f.write(make_config(version, entries, base_text or menu["config"], "built by supern0va",
+                                splash=disc_splash(menu), warn=warn))
         puts.append(("config.txt", cfg, "replace"))
         fill = None
         by_name = {r["name"]: r for r in rows}

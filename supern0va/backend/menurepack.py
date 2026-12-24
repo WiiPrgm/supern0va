@@ -433,8 +433,10 @@ def cmd_build(a):
 
 
 # ----------------------------------------------------------------------------- config
+from . import menucfg
+
 def config_games(text):
-    """[GAMES] tokens as each menu reads them: '/'-lines skipped, whitespace splits tokens."""
+    """Splash names and list tokens, roughly (for guessing a menu version). menucfg.parse is the exact reading."""
     sec, games, splash = None, [], []
     for line in text.replace("\r", "\n").split("\n"):
         s = line.strip()
@@ -444,6 +446,8 @@ def config_games(text):
             sec = s.upper()
             continue
         for tok in s.split():
+            if tok.startswith("/"):
+                break
             (games if sec == "[GAMES]" else splash if sec == "[SPLASHSCREENS]" else []).append(tok)
     return splash, games
 
@@ -461,36 +465,21 @@ def check(disc, version=None):
         return
     text = disc.read(cfg.offset, cfg.size).decode("latin-1")
     version = version or guess_version(text)
-    splash, toks = config_games(text)
-    games = []
-    if version == "3.00":
-        it = iter(toks)
-        for t in it:
-            if not t.isdigit():
-                print("  check: 3.00 expects 'N Name' pairs, got %r" % t)
-                continue
-            games.append((int(t), next(it, "?")))
-    else:
-        games = [(i + 2, t) for i, t in enumerate(toks)]
-    print("check (%s rules): %d game(s), %d splash screen(s)" % (version, len(games), len(splash[:2])))
+    r = menucfg.parse(version, text)
+    print("check (menu %s loader): %d entr%s, %d splash screen(s)" % (
+        version, len(r["entries"]), "y" if len(r["entries"]) == 1 else "ies", len(r["splash"])))
+    for p in menucfg.problems(version, text):
+        print("  PROBLEM: " + p)
     missing = 0
-    for nm in splash[:2]:
-        if ("splash_%s.tpl" % nm).lower() not in names:
-            print("  MISSING SPLASH_%s.tpl" % nm)
+    for f in r["splash"]:
+        if f.lower() not in names:
+            print("  MISSING " + f)
             missing += 1
-    for bank, nm in games:
-        wad = nm.startswith("WAD")
-        if version == "2.00" and wad:
-            print("  note: 2.00 has no WAD support; %s will be treated as a game" % nm)
-            wad = False
-        for kind in ("BOX", "ESRB"):
-            if ("%s_%s.tpl" % (kind, nm)).lower() not in names:
-                if kind == "ESRB" and wad:
-                    continue
-                print("  MISSING %s_%s.tpl  (%s)" % (kind, nm, "channel %s" % nm[3:7] if wad else "bank %d" % bank))
+    for e in r["entries"]:
+        for f in (e["box"], e["esrb"]):
+            if f.lower() not in names and not (e["wad"] and f.startswith("ESRB_")):
+                print("  MISSING %s  (%s)" % (f, "channel %s" % e["tid"] if e["wad"] else "bank %d" % e["bank"]))
                 missing += 1
-        if not wad and not 2 <= bank <= 28:
-            print("  note: %s -> bank %d is outside the board ladder (banks 2-28): it will not boot" % (nm, bank))
     print("  %s" % ("all referenced TPLs present" if not missing else "%d referenced file(s) missing" % missing))
 
 
@@ -509,25 +498,12 @@ def cmd_mkconfig(a):
                 bank = int(x)
             else:
                 sys.exit("%s:%d: names cannot contain spaces (the menus split tokens on whitespace)" % (a.games, ln))
-        if name.startswith("/") or name.startswith("["):
-            sys.exit("%s:%d: a name cannot start with '/' or '['" % (a.games, ln))
+        p = menucfg.name_problem(name)
+        if p:
+            sys.exit("%s:%d: %s: %s" % (a.games, ln, name, p))
         rows.append((name, bank, dl))
-    splash_block, tail_block = None, ""
-    if a.base:
-        old = open(a.base, encoding="latin-1").read().replace("\r\n", "\n")
-        i, j = old.find("[SPLASHSCREENS]"), old.find("[GAMES]")
-        if i >= 0 and j > i:
-            splash_block = old[i:j].rstrip("\n") + "\n"
-        k = old.find("//ALL GAMES")
-        if k >= 0:
-            tail_block = "\n\n" + old[k:].rstrip("\n") + "\n"
-    if a.splash or splash_block is None:
-        splash_block = "[SPLASHSCREENS]\n" + "".join("%s\n" % s for s in a.splash)
-        if len(a.splash) > 2:
-            print("note: menus show at most two splash screens")
-    out = [splash_block, "\n[GAMES]\n"]
-    if a.title:
-        out.append("//%s\n" % a.title)
+    base = open(a.base, encoding="latin-1").read() if a.base else ""
+    items = []
     if a.version in ("1.01", "2.00"):
         for i, (name, bank, dl) in enumerate(rows):
             if bank is not None and bank != i + 2:
@@ -538,7 +514,7 @@ def cmd_mkconfig(a):
             if dl and i != len(rows) - 1:
                 print("warning: %s is dual-layer and not last: the next entry needs to be a filler "
                       "(it would boot bank %d, the second half)" % (name, i + 3))
-            out.append("%s\n" % name)
+            items.append((i + 2, name, "game"))
     else:
         nxt, used = 2, set()
         for name, bank, dl in rows:
@@ -547,14 +523,19 @@ def cmd_mkconfig(a):
                 if x in used:
                     sys.exit("bank %d used twice (%s)" % (x, name))
                 used.add(x)
-            out.append("%d %s\n" % (b, name))
-            if dl:
-                out.append("//%d (second layer of %s)\n" % (b + 1, name))
+            items.append((b, name, "game_dl" if dl else "game"))
             nxt = max(nxt, b + (2 if dl else 1))
-    text = "".join(out) + tail_block
+    if a.splash and len(a.splash) > 2:
+        print("note: menus show at most two splash screens; using %s" % ", ".join(a.splash[:2]))
+    try:
+        text, notes = menucfg.write_config(a.version, items, base, a.title, splash=a.splash[:2] or None)
+    except ValueError as e:
+        sys.exit(str(e))
+    for n in notes:
+        print("note: " + n)
     with open(a.out, "w", encoding="latin-1", newline="\r\n" if a.crlf else "\n") as f:
         f.write(text)
-    print("wrote %s (%s format, %d games)" % (a.out, a.version, len(rows)))
+    print("wrote %s (%s format, %d games; checked against the menu's loader)" % (a.out, a.version, len(rows)))
 
 
 # ----------------------------------------------------------------------------- other commands

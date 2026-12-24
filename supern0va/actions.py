@@ -39,7 +39,7 @@ ACTIONS = [
     Action("board.lock", "Lock board", "starlight_usb/auth/op13_magic_unlock.py --value 0 --index 0"),
     Action("board.verify", "Verify board (device authentication)", "starlight_usb/auth/op1C + op29 (fw/odem_auth.py)"),
     Action("board.dump_flash", "Dump flash…", "starlight_usb/flows/dump_flash.py"),
-    Action("board.patch_dongle", "Patch the dongle check out of a NOR image…", "nodongle.py (offline; flash with a programmer)"),
+    Action("board.patch_dongle", "Patch firmware (dongle check, Send to Wii lock, real eject)…", "nodongle.py (offline)"),
     Action("board.flash_firmware", "Flash firmware over USB…", "starlight_usb/flows/flash_firmware.py (0x09/0x0A/0x0B)", True),
     # banks
     Action("bank.refresh", "Refresh bank list", "starlight_usb/flows/list_banks.py"),
@@ -65,6 +65,7 @@ ACTIONS = [
     Action("menu.from_unit", "Fill the game list from the connected unit's banks", "0x2B titles"),
     Action("menu.from_hdd", "Fill the game list from an HDD image's bank table", "starlight.py list"),
     Action("menu.add_channel", "Add a channel (WAD title) entry to the menu", "config.txt WADxxxxT_ + main.dol patch"),
+    Action("menu.check_config", "Check a config.txt with each menu's own loader", "menucfg.py (loaders copied from main.dol)"),
     Action("menu.rebuild", "Build a menu .grvl + .irvl with the new game list", "menurepack.py mkconfig + build"),
     Action("menu.make_tpl", "Make box-art TPL from image", "ng3hdd.make_tpl / starlight.py"),
     # HDD image mode (offline: image files or an unlocked drive)

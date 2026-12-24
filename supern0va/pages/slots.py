@@ -23,8 +23,14 @@ class SlotsPage(Page):
         row.addStretch(1)
         card.lay.addLayout(row)
         self.lay.addWidget(card)
-        self.lay.addWidget(muted("Send to Wii presents a bank to the Wii as its disc (command 0x04, slot 0). "
-                                 "Bank 1 is normally the menu."))
+        self.lay.addWidget(muted("Send to Wii ejects (0x05), waits 2 s and presents the bank as the Wii's disc (0x04, "
+                                 "slot 0). Bank 1 is normally the menu."))
+        self.lay.addWidget(muted("A running Wii doesn't notice the swap: on these boards (ID byte 0x401F = 1) the firmware "
+                                 "never signals a disc change and Eject does nothing. The Wii reads the disc again when "
+                                 "its own menu starts, so press RESET on the Wii afterwards. On stock firmware the kiosk's "
+                                 "menu-return then mounts bank 1 again; the 'Send to Wii lock' patch (Board and firmware "
+                                 "> Patch firmware) makes a USB mount hold for about 20-35 s, like a game picked in the "
+                                 "menu. Not yet tried on hardware."))
         self.lay.addStretch(1)
 
     def refresh(self):

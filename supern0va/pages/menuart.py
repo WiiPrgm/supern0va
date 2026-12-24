@@ -54,6 +54,7 @@ class MenuArtPage(Page):
         b1.addWidget(action_button("Connected unit", "menu.from_unit", registry))
         b1.addWidget(action_button("HDD image…", "menu.from_hdd", registry))
         b1.addStretch(1)
+        b1.addWidget(action_button("Check a config.txt…", "menu.check_config", registry))
         games.lay.addLayout(b1)
         b2 = QHBoxLayout()
         add = QPushButton("Add"); add.clicked.connect(self.add_row)
@@ -87,7 +88,8 @@ class MenuArtPage(Page):
         self.lay.addWidget(muted("1.01 and 2.00 boot bank = position in the list + 2, so gaps get a filler box, and they "
                                  "can't take dual-layer games. 3.00 uses the bank numbers as given and skips a dual-layer "
                                  "game's second bank. The board boots banks 2-28 only. 4.02 needs no list: it reads the "
-                                 "games from the drive."))
+                                 "games from the drive. Every config.txt built here is checked with a byte-for-byte copy "
+                                 "of the menu's own loader before it goes on the disc."))
         self.menu = None            # read_menu() result
         self.menu_info = None       # write.inspect() of the source
         self._fill_key()
@@ -224,7 +226,8 @@ class MenuArtPage(Page):
         try:
             entries, warn = bm.layout(self.version.currentText(), self.rows())
             text = bm.make_config(self.version.currentText(), entries, self.menu["config"] if self.menu else "",
-                                  "built by supern0va")
+                                  "built by supern0va", splash=bm.disc_splash(self.menu) or ["NintendoRacetrack"],
+                                  warn=warn)
             missing = [r["name"] for r in self.rows() if not r["box"] and self.menu and
                        ("box_%s.tpl" % r["name"]).lower() not in self.menu["files"]]
             if missing:

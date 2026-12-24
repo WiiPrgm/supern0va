@@ -15,8 +15,8 @@ then unplug and replug the board.
 | Banks | List the games on the drive (read on connect), Send to Wii, Delete (clear a bank's title), Write title sector, Restore checks |
 | Wii | Check the Wii slot, Send to Wii, Eject |
 | Write a game | Build a .grvl (bank) + .irvl (title sector) from a debug-signed ISO or a scrambled rip, optionally with box art; verify them; extract and verify banks of an HDD image; write to the board |
-| Menu builder | New game list (config.txt) and box art for a 1.01 / 2.00 / 3.00 menu disc, built into a bank-1 .grvl + .irvl |
-| Board and firmware | Unit info, read state / ID block / bank count / status bytes (0x01, 0x65, 0x6E), unlock (0x13 or TEA), lock, verify board, dump flash, patch out the dongle check (NOR image), flash firmware over USB |
+| Menu builder | New game list (config.txt) and box art for a 1.01 / 2.00 / 3.00 menu disc, built into a bank-1 .grvl + .irvl; check any config.txt with each menu's own loader |
+| Board and firmware | Unit info, read state / ID block / bank count / status bytes (0x01, 0x65, 0x6E), unlock (0x13 or TEA), lock, verify board, dump flash, patch firmware (dongle check, Send to Wii lock, real eject; NOR image), flash firmware over USB |
 | HDD image | Open an HDD image (or, on Linux, an unlocked drive): list every slot, bank info, verify, extract .irvl + .grvl, export box art; with "Allow changes": write a bank, rename, delete, clear token, restore checks, replace box art. Unlock a locked drive (ATA password from a NOR image) |
 | Log | Every command and its result |
 
@@ -25,7 +25,8 @@ Retail-signed discs must be re-signed with the debug keys first (for example wit
 Options: `--no-connect` (do not look for a board on start), `--dev` (also show buttons and pages that are not
 implemented yet; same as `SUPERN0VA_DEV=1`), `--screenshots` (save one PNG per page to `screenshots/`).
 
-**Known issue:** Send to Wii is unreliable while the Wii is running.
+**Send to Wii and a running Wii:** a running Wii doesn't notice the swap; press RESET on the Wii after Send to
+Wii (see Wii below, v1.10.0).
 
 ## Linux: "Could not load the Qt platform plugin xcb"
 Qt 6.5+ needs several X11 system libraries (libxcb-cursor0, libxkbcommon-x11-0, libxcb-icccm4, ...). `run.py` checks
@@ -146,11 +147,26 @@ menu disc (bank 1). The Menu builder rewrites them:
 Tested on the real 3.00 (Foxwoods) disc: the rebuilt partition passes every cluster hash, H3 and the debug TMD
 signature. Not yet booted in Dolphin or on a unit; keep the old menu's .grvl to write back.
 
+**config.txt check (v1.10.0).** `menucfg.py` is a byte-for-byte copy of each menu's config.txt loader (1.01
+`0x80009BE0`, 2.00 `0x8000CD68`, 3.00 `0x80009BE0`, 4.02 `0x8000A3F4`). It agrees with the real main.dol code, run under
+emulation, on 100,000 random configs. Every config.txt the builder writes is checked with it before it goes on
+the disc, and **Check a config.txt…** shows how each menu reads any file (Cancel = the open menu's own). The rules
+that matter:
+- The list must end with a line that starts with `[` (`[END]`), and the file must end with a line break. Before
+  v1.10.0 the builder only had `[END]` if the old config had a `//ALL GAMES` block; without one, the menu read past
+  the end of the file.
+- `[SPLASHSCREENS]` takes 1 or 2 names. With 0 or 3, the menu stops with "Missing [GAMES]". The builder keeps the
+  first two and comments out the rest. If the old config names none, it uses a `SPLASH_` file from the disc.
+- Names: printable ASCII, no spaces or tabs (a tab is part of the name), not starting with `/` or `[`, at most
+  246 characters (`BOX_<name>.tpl` fills a 255-byte field). 1.01 and 3.00 treat any name starting with `WAD` as a
+  channel, so a game can't be called that.
+- Standalone: `python3 menucfg.py config.txt [-v 3.00]` in starlight_tools.
+
 **Fixed in v1.3.0:** plain SES ISOs (0x118258000 / 0x118260000 bytes: disc + zero padding) were taken for
 dual-layer discs, so Build made an 8.5 GB bank. They are single-layer now.
 
-## Patch out the dongle check (v1.8.0)
-**Board and firmware → Patch out dongle check…** reads a 512 KiB NOR image (a Dump flash file or a programmer dump) and
+## Patch firmware: dongle check (v1.8.0), Send to Wii lock and real eject (v1.10.0)
+**Board and firmware → Patch firmware…** (was Patch out dongle check…) reads a 512 KiB NOR image (a Dump flash file or a programmer dump) and
 writes a `-NODONGLE` copy that serves the menu and games without the dongle (controller-select PCB). Standalone:
 `python3 nodongle.py NOR.bin` in starlight_tools.
 
@@ -182,6 +198,23 @@ On builds A, C and D the dongle flag also holds HDD start-up (the drive is never
 so on 1.40/1.28 boards with no dongle the HDD never comes up. The patch removes that too. The `FD00.10` tests in C and D
 are not a second dongle check: in C the bit means "drive init finished", in D it is the drive-timeout restart bit.
 (v1.8.1)
+
+**Two more patches (v1.10.0).** Patch firmware… now asks which patches to apply; already-applied ones are greyed
+out. Dongle check is ticked by default. Output is `-NODONGLE.bin` for the dongle patch alone, otherwise `-PATCHED.bin`;
+checksums are kept as above. Both new patches need ID byte `0x401F` = 1 (every known unit) and are refused otherwise.
+- **Send to Wii lock:** the USB 0x04 mount sets the grace counter to 0xAC, as a Wii-side ladder mount does, so a Wii
+  reset within about 20 s boots the sent game instead of the menu. It replaces the unmount call before the mount
+  (a no-op on these units) with `MOV R4,#0xAC; MOV [grace],R4`.
+- **Real eject:** 0x05 calls the unmount routine past its `0x401F` test, so the slot's disc line really drops.
+
+| Build | Grace counter | Send to Wii lock site(s) | Unmount routine | Eject call |
+|---|---|---|---|---|
+| A | 0xBC2A | 0x23926, 0x2394A, 0x2396E | 0x25454 | 0x22AE4 |
+| B | 0xBC24 | 0x23682 | 0x2512E | 0x22928 |
+| C | 0xB83C | 0x358D6 | 0x372DE | 0x34570 |
+| D | 0xB812 | 0x34F94 | 0x365BA | 0x33C7C |
+
+Standalone: `python3 nodongle.py NOR.bin [--sendlock] [--eject] [--no-dongle]`.
 
 ## Flash firmware over USB (v1.9.0)
 **Board and firmware → Flash firmware over USB…** writes a NOR image's application area with the board's own updater,
@@ -234,6 +267,19 @@ Tested on synthetic sparse images (all operations, plus refusals and cancel); no
 ## Wii
 **Send to Wii** mounts the selected game (or one picked from a list) on slot 0 with 0x04 (unlocking first if needed;
 on status 6, a protected bank, it clears the host token with 0x1D and retries). **Eject** is 0x05 on slot 0.
+
+**Why a running Wii doesn't see it (traced in all four builds, v1.10.0).** The mount only changes which bank the
+board serves. On every known unit (ID byte `0x401F` = 1) eject is a no-op and nothing tells the Wii the disc changed,
+so a game that's already running keeps going. After a Wii reset the next thing to load sends the "menu return"
+five-seek pattern, which mounts bank 1 (the menu) again unless a Wii-side ladder mount happened in the last
+0xAC ticks (20-35 s). A USB mount never starts that grace period. Since v1.10.0 Send to Wii sends 0x05, waits
+2 s, then mounts. The mode byte in 0x04's wValue is ignored by every build.
+
+To have the game boot, press RESET on the Wii after Send to Wii. On a stock board the menu comes back. With the
+**Send to Wii lock** patch (Board and firmware → Patch firmware…), a USB mount starts the same grace period, so
+the game boots if you press RESET within about 20 s. The **real eject** patch makes 0x05 drop the slot's disc
+line (FPGA register 0x24, bit 12 + slot) as units with `0x401F` = 0 do. Both are offline NOR patches. Neither has
+been tried on hardware yet.
 
 ## Startup and readiness (v0.7.0)
 On start (and on "Connected / click to refresh") the program looks for the board on USB for up to 30 s, then polls

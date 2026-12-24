@@ -38,10 +38,10 @@ class BoardPage(Page):
         auth.lay.addWidget(action_button("Dump flash…", "board.dump_flash", registry, "Primary"))
         auth.lay.addWidget(muted("Reads all 512 KB of the board's flash over USB (command 0x69) into a .bin file, "
                                  "then offers to compare it with an existing NOR dump."))
-        auth.lay.addWidget(action_button("Patch out dongle check…", "board.patch_dongle", registry))
-        auth.lay.addWidget(muted("Makes a patched copy of a NOR image (from Dump flash or a programmer) that serves the menu "
-                                 "and games without the dongle. Known builds only: 0.70, 0.76, 1.28, 1.40. Flash it to the "
-                                 "same unit with a programmer or below. Untested on hardware."))
+        auth.lay.addWidget(action_button("Patch firmware…", "board.patch_dongle", registry))
+        auth.lay.addWidget(muted("Makes a patched copy of a NOR image (from Dump flash or a programmer): no dongle check, "
+                                 "and optionally the Send to Wii fixes (lock, real eject). Known builds only: 0.70, 0.76, "
+                                 "1.28, 1.40. Flash it to the same unit with a programmer or below. Untested on hardware."))
         auth.lay.addWidget(action_button("Flash firmware over USB…", "board.flash_firmware", registry, "Danger"))
         auth.lay.addWidget(muted("Writes a NOR image's app area with the board's own updater (0x09 erase, 0x0A blocks, "
                                  "0x0B check). Backs up the flash first; known builds and this unit's own image only. "

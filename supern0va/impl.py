@@ -176,8 +176,41 @@ def board_status_regs(win):
     return r
 
 
+def _patch_choice(win, info):
+    """Dialog: which patches to apply (dongle on, Send to Wii patches off by default). Returns a dict or None."""
+    from PySide6.QtWidgets import QDialog, QVBoxLayout, QCheckBox, QDialogButtonBox, QLabel
+    from .backend import nodongle as nd
+    dlg = QDialog(win); dlg.setWindowTitle("Patch firmware")
+    lay = QVBoxLayout(dlg)
+    head = QLabel(nd.describe(info)); head.setWordWrap(True); lay.addWidget(head)
+    boxes = {}
+    texts = {
+        "dongle": "Patch out the dongle check (serves the menu and games without the dongle). %s." % info["note"],
+        "sendlock": "Send to Wii lock: a USB mount starts the same ~20-35 s grace period as a game launched from the "
+                    "menu, so Send to Wii + RESET on the Wii boots the sent game instead of the Starlight menu.",
+        "eject": "Real eject (experimental): Eject (0x05) drops the Wii's disc line until the next mount, so a Wii "
+                 "sitting in its own menu sees the disc change.",
+    }
+    for n in nd.PATCHES:
+        cb = QCheckBox(texts[n]); cb.setStyleSheet("QCheckBox { padding: 4px; }")
+        stt = info["states"][n]
+        cb.setChecked(stt == "patched" or n == "dongle")
+        cb.setEnabled(stt == "original")
+        if stt != "original":
+            cb.setText("%s  [%s]" % (texts[n], "already in the image" if stt == "patched" else stt))
+        lab = QLabel(); lab.setWordWrap(True)
+        lay.addWidget(cb); boxes[n] = cb
+    lay.addWidget(QLabel("Untested on hardware. The original file is never changed."))
+    bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+    bb.accepted.connect(dlg.accept); bb.rejected.connect(dlg.reject); lay.addWidget(bb)
+    dlg.resize(620, 300)
+    if dlg.exec() != QDialog.Accepted:
+        return None
+    return {n: boxes[n].isChecked() for n in nd.PATCHES}
+
+
 def board_patch_dongle(win):
-    """Offline: read a NOR image, identify the build, write a -NODONGLE copy with the flag stores changed to 0."""
+    """Offline: read a NOR image, identify the build, write a patched copy (dongle check, optional Send to Wii fixes)."""
     from PySide6.QtWidgets import QFileDialog, QMessageBox
     from .backend import nodongle as nd
     start = getattr(win.state, "flash_dump", None) or ""
@@ -186,38 +219,34 @@ def board_patch_dongle(win):
         return None
     d = open(src, "rb").read()
     info = nd.identify(d)
-    win.log("[nodongle] %s: %s" % (os.path.basename(src), nd.describe(info)))
-    try:
-        new, info = nd.patch(d)
-    except nd.PatchError as e:
-        QMessageBox.warning(win, "Patch out dongle check", "%s\n\n%s" % (nd.describe(info), e))
-        win.log("[nodongle] not patched: %s" % e)
+    win.log("[patch] %s: %s" % (os.path.basename(src), nd.describe(info)))
+    if not info["build"]:
+        QMessageBox.warning(win, "Patch firmware", "%s\n\nOnly the four known builds (0.70, 0.76, 1.28, 1.40) are "
+                            "patched." % nd.describe(info))
         return None
-    sites = "\n".join("   0x%05X  E1 18 -> E1 08" % s for s in info["sites"])
+    want = _patch_choice(win, info)
+    if want is None:
+        return None
+    try:
+        new, info = nd.patch(d, **want)
+    except nd.PatchError as e:
+        QMessageBox.warning(win, "Patch firmware", "%s\n\n%s" % (nd.describe(info), e))
+        win.log("[patch] not patched: %s" % e)
+        return None
     serial_note = ""
     unit = getattr(win.state, "id_block", None)
     if unit and info["serial"] and info["serial"] not in str(unit):
         serial_note = "\n\nWARNING: this image is from %s, not the connected unit." % info["serial"]
-    if info.get("converted"):
-        what = ("This image was patched by v1.8.0, which left the 0x20000 checksum stale. The copy restores the factory "
-                "checksum at 0x10000 (0x%04X) and sets the balance byte at 0x%X to 0x%02X, so both checksums are valid "
-                "again (needed for Flash firmware over USB)." % (info["new_ck"], info["balance"], info["balance_set"]))
-    elif info.get("balance_set") is not None:
-        what = ("The patch changes %d bytes so the dongle flag (0x%04X) can never be set to 'refuse':\n%s\nand sets the "
-                "balance byte at 0x%X to 0x%02X (as SES does), so both checksums (0x10000 and 0x20000) stay valid and "
-                "the 0x10000 checksum is unchanged." % (len(info["sites"]), info["flag"], sites, info["balance"],
-                                                         info["balance_set"]))
-    else:
-        what = ("The patch changes %d bytes so the dongle flag (0x%04X) can never be set to 'refuse', then repairs the "
-                "checksum at 0x%X (0x%04X -> 0x%04X):\n%s" % (len(info["sites"]), info["flag"], info["header"],
-                                                               info["stored_ck"], info["new_ck"], sites))
-    msg = ("%s\n\nNote: %s.\n\n%s\n\nThe original file isn't changed. Flash the copy with a hardware NOR programmer "
-           "or with Flash firmware over USB, only to unit %s (the image holds its serial and ID block). Keep the "
-           "original to flash back. This patch hasn't been tested on hardware.%s\n\nSave the patched copy?" % (
-               nd.describe(info), info["note"], what, info["serial"], serial_note))
-    if QMessageBox.question(win, "Patch out dongle check", msg) != QMessageBox.Yes:
+    lines = nd.change_lines(info)
+    msg = ("Patches: %s.\n\nChanges:\n%s\n\nFlash the copy with a hardware NOR programmer or with Flash firmware over "
+           "USB, only to unit %s (the image holds its serial and ID block). Keep the original to flash back. Untested "
+           "on hardware.%s\n\nSave the patched copy?" % (
+               ", ".join(nd.LABELS[n] for n in info["applied"]) or "conversion only", "\n".join(lines[:24]) +
+               ("\n…" if len(lines) > 24 else ""), info["serial"], serial_note))
+    if QMessageBox.question(win, "Patch firmware", msg) != QMessageBox.Yes:
         return None
-    out, _ = QFileDialog.getSaveFileName(win, "Save patched NOR image", os.path.splitext(src)[0] + "-NODONGLE.bin",
+    suffix = "-NODONGLE.bin" if info["applied"] in (["dongle"], []) else "-PATCHED.bin"
+    out, _ = QFileDialog.getSaveFileName(win, "Save patched NOR image", os.path.splitext(src)[0] + suffix,
                                          "NOR image (*.bin)")
     if not out:
         return None
@@ -225,9 +254,7 @@ def board_patch_dongle(win):
         raise RuntimeError("choose a different name: the original must be kept")
     with open(out, "wb") as f:
         f.write(new)
-    win.log("[nodongle] wrote %s (build %s, %d sites, checksum 0x%X = 0x%04X%s)" % (
-        out, info["build"], len(info["sites"]), info["header"], info["new_ck"],
-        ", balance byte 0x%X = 0x%02X" % (info["balance"], info["balance_set"]) if info.get("balance_set") is not None else ""))
+    win.log("[patch] wrote %s (build %s): %s" % (out, info["build"], "; ".join(lines)))
     return out
 
 
@@ -738,7 +765,14 @@ def _selected_bank(win):
     return win.state.banks[rows[0].row()] if rows else None
 
 
+SEND_HINT = ("The Wii only reads a new disc when its own menu starts, so press RESET on the Wii now. On stock firmware "
+             "the kiosk's menu-return then remounts bank 1 (the Starlight menu); with the 'Send to Wii lock' firmware "
+             "patch a USB mount holds for about 20-35 s, like a game picked in the menu.")
+
+
 def slot_mount(win, slot=0):
+    """Send to Wii: eject (0x05), wait 2 s, mount (0x04). On stock units (ID 0x401F = 1) eject does nothing and the
+    swap is invisible to a running Wii; with the 'real eject' patch the Wii sees the disc removed for those 2 s."""
     from PySide6.QtWidgets import QInputDialog
     brd, dev = _board(win)
     st = win.state
@@ -753,7 +787,16 @@ def slot_mount(win, slot=0):
         b = st.banks[items.index(pick)]
     if not (st.unlocked or "").startswith("yes"):
         board_unlock_magic(win)
-    s = brd.ctrl_in(0x04, b["bank"], slot, 1)[0]          # wValue = mode 0 << 8 | bank, wIndex = slot
+    e = brd.ctrl_in(0x05, 0, slot, 1)[0]
+    win.log("[wii] eject (0x05 slot %d) -> %d; mounting bank %d in 2 s" % (slot, e, b["bank"]))
+    _later(2000, lambda: _safe(win, _send_mount, win, b, slot))
+    return e
+
+
+def _send_mount(win, b, slot):
+    brd, dev = _board(win)
+    st = win.state
+    s = brd.ctrl_in(0x04, b["bank"], slot, 1)[0]          # wValue = bank (high byte, the "mode", is ignored), wIndex = slot
     win.log("[wii] send bank %d \"%s\" (0x04 slot %d) -> %d: %s" % (b["bank"], b["title"], slot, s, MOUNT.get(s, "?")))
     if s == 6:
         win.log("[wii] protected bank: clearing the host token (0x1D, 8 zero bytes) and retrying")
@@ -762,6 +805,7 @@ def slot_mount(win, slot=0):
         win.log("[wii] retry -> %d: %s" % (s, MOUNT.get(s, "?")))
     if s == 0:
         st.mounted = b
+        win.log("[wii] mounted. " + SEND_HINT)
     win.refresh_pages()
     return s
 
@@ -1027,6 +1071,39 @@ def _match_rows(pg, found):
     return rows
 
 
+def menu_check_config(win):
+    """Show how each menu's own loader reads a config.txt (menucfg: the loaders in main.dol, copied byte for byte)."""
+    from PySide6.QtWidgets import QDialog, QVBoxLayout, QPlainTextEdit, QDialogButtonBox, QFileDialog
+    from .backend import menucfg
+    pg = _menu_page(win)
+    path, _ = QFileDialog.getOpenFileName(win, "config.txt to check (Cancel: the open menu's own)", "",
+                                          "config.txt (*.txt);;All files (*)")
+    if path:
+        with open(path, "rb") as f:
+            text, label = f.read(), os.path.basename(path)
+    elif pg.menu and pg.menu.get("config"):
+        text, label = pg.menu["config"].encode("latin-1"), "the open menu's config.txt"
+    else:
+        return
+    if len(text) > 4 << 20:
+        raise RuntimeError("%s is %d bytes; a menu config.txt is a few KB" % (label, len(text)))
+    order = [pg.version.currentText()] + [v for v in menucfg.VERSIONS if v != pg.version.currentText()]
+    report = "\n\n".join(menucfg.describe(v, text) for v in order)
+    win.log("[menu] checked %s with the %s loaders: %s" % (label, ", ".join(order), "; ".join(
+        "%s %s" % (v, "ok" if not menucfg.problems(v, text) else "%d problem(s)" % len(menucfg.problems(v, text)))
+        for v in order)))
+    d = QDialog(win)
+    d.setWindowTitle("config.txt as each menu reads it: " + label)
+    d.resize(760, 620)
+    lay = QVBoxLayout(d)
+    t = QPlainTextEdit(report); t.setReadOnly(True); t.setObjectName("Log")
+    lay.addWidget(t, 1)
+    bb = QDialogButtonBox(QDialogButtonBox.Close); bb.rejected.connect(d.reject); bb.accepted.connect(d.accept)
+    lay.addWidget(bb)
+    d.exec()
+    return report
+
+
 def menu_from_unit(win):
     pg = _menu_page(win)
     st = win.state
@@ -1163,6 +1240,7 @@ def register(reg):
     reg.implement("menu.from_hdd", menu_from_hdd)
     reg.implement("menu.rebuild", menu_rebuild)
     reg.implement("menu.add_channel", menu_add_channel)
+    reg.implement("menu.check_config", menu_check_config)
     reg.implement("board.status_regs", board_status_regs)
     reg.implement("board.patch_dongle", board_patch_dongle)
     reg.implement("board.flash_firmware", board_flash_firmware)
