@@ -170,9 +170,9 @@ def board_state(win, quiet=False):
 
 def board_status_regs(win):
     brd, dev = _board(win)
-    r = bb.read_status_regs(brd, dev, (st.port_info or {}).get("build"))
-    win.log("[status] 0x01 mode byte 0x%02X · 0x65 -> 0x%02X 0x%02X · 0x6E write accumulator 0x%04X" % (
-        r["mode"], r["b73b"], r["b73c"], r["accumulator"]))
+    r = bb.read_status_regs(brd, dev, (win.state.port_info or {}).get("build"))
+    win.log("[status] 0x01 mode byte 0x%02X · %s0x6E write accumulator 0x%04X" % (
+        r["mode"], "0x65 -> 0x%02X 0x%02X · " % (r["b73b"], r["b73c"]) if "b73b" in r else "", r["accumulator"]))
     if "event" in r:
         win.log("[status] 0x6F -> 0x%08X: %s" % (r["event"], bb.decode_6f(r["event"])))
     if "small_banks" in r:
@@ -389,6 +389,9 @@ def board_dump_flash(win):
     brd, dev = _board(win)
     if dev:
         raise RuntimeError("0x69 (memory read) only exists on the high-speed port")
+    if ((win.state.port_info or {}).get("build") or "")[:1] in ("C", "D"):
+        raise RuntimeError("firmware 1.40/1.28 (builds C/D) has no memory-read command (0x69 STALLs), so the flash "
+                           "can't be dumped over USB. Use a programmer.")
     serial = (win.state.id_block or {}).get("text") or "board"
     path, _ = QFileDialog.getSaveFileName(win, "Save flash dump", f"{serial}-NOR-usbdump.bin", "Binary (*.bin);;All files (*)")
     if not path:
@@ -490,7 +493,7 @@ def board_flash_firmware(win):
 
     # what the board holds now: a fresh USB dump in app mode (also the backup), otherwise this unit's backup file
     serial = ii["serial"]
-    if mode == "app":
+    if mode == "app" and uf.GROUP.get(ii["build"]) == "AB":
         board_nor = _dump_nor(win, brd, "Reading the board's flash (backup before flashing)…")
         stamp = time.strftime("%Y%m%d-%H%M%S")
         bak = os.path.join(os.path.dirname(src), "%s-NOR-before-usbflash-%s.bin" % (
@@ -500,9 +503,12 @@ def board_flash_firmware(win):
         win.log("[flash] backup of the board's flash saved: %s (%s)" % (bak, bflash.summary(board_nor)))
         st.flash_dump = bak
     else:
-        QMessageBox.information(win, "Flash firmware over USB",
-                                "The board is in update mode, so its flash can't be read first. Choose this unit's "
-                                "backup NOR (the one saved before the last attempt, or a programmer dump).")
+        why = ("Firmware 1.40/1.28 (builds C/D) can't read its flash over USB (no 0x69), so it can't be backed up "
+               "first. Choose this unit's NOR dump (from a programmer): it is the backup, and the checks use it."
+               if mode == "app" else
+               "The board is in update mode, so its flash can't be read first. Choose this unit's backup NOR (the one "
+               "saved before the last attempt, or a programmer dump).")
+        QMessageBox.information(win, "Flash firmware over USB", why)
         bak, _ = QFileDialog.getOpenFileName(win, "This unit's backup NOR", start_dir, "NOR image (*.bin);;All files (*)")
         if not bak:
             return None

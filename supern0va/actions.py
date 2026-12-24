@@ -30,7 +30,7 @@ ACTIONS = [
     Action("board.bank_count", "Read bank count", "starlight_usb/info/op11_get_bank_count.py"),
     Action("board.slot_table", "Check Wii (slot table)", "starlight_usb/info/op03_get_slot_status.py"),
     Action("board.id_block", "Read ID block", "starlight_usb/info/op2B_read_id32.py"),
-    Action("board.status_regs", "Read status bytes (0x01, 0x65, 0x6E; A/B 0x6F; C/D 0x4E, 0x52)", "starlight_usb/info/op01, op65, op6E, op6F; buildC/op4E, op52"),
+    Action("board.status_regs", "Read status bytes (0x01, 0x6E; A/B 0x65, 0x6F; C/D 0x4E, 0x52)", "starlight_usb/info/op01, op65, op6E, op6F; buildC/op4E, op52"),
     Action("board.unlock_magic", "Unlock (0x13)", "starlight_usb/auth/op13_magic_unlock.py"),
     Action("board.unlock_tea", "Unlock (TEA)", "starlight_usb/flows/unlock_tea.py"),
     Action("board.set_token", "Set host token", "starlight_usb/auth/op1D_set_token.py"),

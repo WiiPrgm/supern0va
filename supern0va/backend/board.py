@@ -35,15 +35,21 @@ def read_state(board, dev=False):
 
 
 def read_status_regs(board, dev=False, build=None):
-    """Read-only status bytes: 0x01 mode byte 0xB281 (1), 0x65 bytes 0xB73B/0xB73C (2),
-    0x6E low 16 bits of the write accumulator (2; the block sum so far during a write).
-    By build (bcdDevice): A/B also 0x6F (last event, decode_6f); C/D also 0x4E (small-bank count) and
-    0x52 (small-bank load progress, image / 1 MiB area, in percent). All read-only."""
-    mode = board.ctrl_in(0x01, 0, 0, 1)[0]
-    r65 = bytes(board.ctrl_in(0x65, 0, 0, 2))
-    acc = int.from_bytes(bytes(board.ctrl_in(0x6E, 0, 0, 2)), "little")
-    out = {"mode": mode, "b73b": r65[0], "b73c": r65[1], "accumulator": acc}
+    """Read-only status bytes: 0x01 mode byte 0xB281 (1), 0x6E low 16 bits of the write accumulator (2; the block
+    sum so far during a write). By build (bcdDevice): A/B (or unknown) also 0x65 bytes 0xB73B/0xB73C (2), and A/B
+    0x6F (last event, decode_6f); C/D also 0x4E (small-bank count) and 0x52 (small-bank load progress, image / 1 MiB
+    area, in percent). C/D have no 0x2D, 0x65, 0x69 or 0x6F (they STALL). All read-only."""
     b = (build or "")[:1]
+    mode = board.ctrl_in(0x01, 0, 0, 1)[0]
+    acc = int.from_bytes(bytes(board.ctrl_in(0x6E, 0, 0, 2)), "little")
+    out = {"mode": mode, "accumulator": acc}
+    if b not in ("C", "D"):
+        try:
+            r65 = bytes(board.ctrl_in(0x65, 0, 0, 2))
+            out["b73b"], out["b73c"] = r65[0], r65[1]
+        except Exception:
+            if b in ("A", "B"):
+                raise                      # A/B always have 0x65; unknown firmware may not
     if b in ("A", "B") and not dev:
         out["event"] = int.from_bytes(bytes(board.ctrl_in(0x6F, 0, 0, 4)), "little")
     elif b in ("C", "D") and not dev:

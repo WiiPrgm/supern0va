@@ -9,14 +9,14 @@ Built with Python and PySide6 (Qt 6).
 Linux, USB without root: `sudo cp 99-supern0va.rules /etc/udev/rules.d/ && sudo udevadm control --reload && sudo udevadm trigger`,
 then unplug and replug the board.
 
-## What it does (v1.0.0)
+## What it does
 | Page | Functions |
 | --- | --- |
 | Banks | List the games on the drive (read on connect), Send to Wii, Delete (clear a bank's title), Write title sector, Restore checks |
 | Wii | Check the Wii slot, Send to Wii, Eject |
 | Write a game | Build a .grvl (bank) + .irvl (title sector) from a debug-signed ISO or a scrambled rip, optionally with box art; verify them; extract and verify banks of an HDD image; write to the board |
 | Menu builder | New game list and box art for a 1.01 / 1.02 / 2.00 / 3.00 menu disc (1.02: its disc-root box/rating files by position), built into a bank-1 .grvl + .irvl; 3.00 Wii Remote shortcuts; check any config.txt with each menu's own loader |
-| Board and firmware | Unit info, read state / ID block / bank count / status bytes (0x01, 0x65, 0x6E; A/B 0x6F decoded; C/D 0x4E, 0x52), unlock (0x13 or TEA), lock, verify board, dump flash, patch firmware (dongle check, Send to Wii lock, real eject; NOR image), flash firmware over USB |
+| Board and firmware | Unit info, read state / ID block / bank count / status bytes (0x01, 0x6E; A/B 0x65, 0x6F decoded; C/D 0x4E, 0x52), unlock (0x13 or TEA), lock, verify board, dump flash, patch firmware (dongle check, Send to Wii lock, real eject; NOR image), flash firmware over USB |
 | HDD image | Open an HDD image (or, on Linux, an unlocked drive): list every slot, bank info, verify, extract .irvl + .grvl, export box art; with "Allow changes": write a bank, rename, delete, clear token, restore checks, replace box art. Unlock a locked drive (ATA password from a NOR image) |
 | Log | Every command and its result |
 
@@ -35,10 +35,14 @@ them with `ldd` before starting Qt: on Wayland it switches to Wayland automatica
 
     sudo apt install libxcb-cursor0 libxkbcommon-x11-0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libxcb-randr0 libxcb-xinerama0 libxcb-xinput0 libxcb-xkb1 libxcb-render-util0 libxcb-image0
 
-## Parked commands
-| Command | Status | Notes |
-| --- | --- | --- |
-| 0x6F "Read RAM at 0xBD4E" | Button removed in v0.4.1; code kept (`backend/board.py read_bd4e`, action `board.read_bd4e`) | Needs wLength exactly 4 (other lengths STALL, errno 32). Returns the 4 bytes at 0xBD4E and zeroes the word at 0xBCBA. On a real 0.76 board it gave nothing useful; what writes 0xBD4E is untraced. |
+## Firmware 1.40 / 1.28 (builds C/D) and memory reads
+C/D firmware has no 0x2D, 0x65, 0x69 (memory read) or 0x6F; they STALL. So on a C/D board Dump flash refuses (use a
+programmer), Read status bytes skips 0x65, and Flash firmware over USB asks for the unit's programmer dump as the
+backup instead of reading the flash first (v1.12.1).
+
+**0x6F (A/B)**, decoded by Read status bytes since v1.12.0: the 4 bytes at 0xBD4E are the last value written there,
+either the block count of the last title read (0x1000 = the menu, about 0x8C24 = a game) or a dongle-handshake step
+(1-3; 4 = passed). It needs wLength exactly 4 and zeroes the word at 0xBCBA.
 
 ## Title sector fields over USB
 On build A (0.76) the only title read, 0x0C, returns exactly 0x44 bytes ("SES:" + name). The block count (+0x50),
@@ -47,7 +51,7 @@ recover them: it copies into the same buffer the title lives in (0xB282), so the
 are overwritten while copying. Build C (1.40) has 0x53/0x54, which return the full 256-byte title.
 
 ## Flash dump
-Board and firmware → **Dump flash…** reads the 512 KB NOR over USB with 0x69 (2,048 reads of 256 bytes), after a
+Board and firmware → **Dump flash…** (0.76/0.70 boards; C/D have no 0x69) reads the 512 KB NOR over USB with 0x69 (2,048 reads of 256 bytes), after a
 test read of the ID page at 0x4000, and saves a .bin laid out like a hardware NOR dump. It then offers
 to compare with an existing dump and logs the differing ranges. 0xE000-0xFFFF is never read:
 there the C161's internal RAM and registers answer instead of the flash (reading them can upset the board), and the
@@ -257,7 +261,8 @@ the protocol the LodgeNet GameCube unit uses (BeginFlashUpdate / ProgramFlashBlo
 builds (FORMAT.md, "Firmware update over USB"). Standalone: `starlight_usb/flows/flash_firmware.py` (`--simulate`
 runs the whole thing against the simulator).
 
-1. Reads the whole flash first and saves it next to the image as `<serial>-NOR-before-usbflash-<time>.bin`.
+1. 0.76/0.70: reads the whole flash first and saves it next to the image as `<serial>-NOR-before-usbflash-<time>.bin`.
+   1.40/1.28 can't read their flash over USB, so it asks for this unit's programmer dump instead (v1.12.1).
 2. Checks the image: a known build (original or dongle-patched), the board's build, this unit's ID block, valid
    checksums, and identical to the board everywhere the update doesn't rewrite. Asks you to type the serial.
 3. **0x09** (wValue 0x1234): the app hands over and the updater erases the update area, then answers 0.

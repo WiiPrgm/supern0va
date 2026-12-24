@@ -233,7 +233,7 @@ class SimBoard:
             self.mode, self.ptr = "update", self.t["start"]
             return b"\x00"
         if self.mode != "update":
-            if req == 0x69:                                  # the app's flash read (Dump flash)
+            if req == 0x69 and self.target.startswith("AB"):   # the A/B app's flash read (C/D apps have no 0x69)
                 a = value << 8
                 return bytes(self.nor[a:a + 0x100])
             raise SimStall("app-mode request 0x%02X not simulated" % req)
