@@ -3,7 +3,7 @@
 0x03	info/op03_get_slot_status.py	VERIFIED-IN-CODE	Returns the slot table 0xB488 (one byte per slot; 0x0F = slot present/idle). Read-only.
 0x04	slots/op04_mount_bank.py	VERIFIED-IN-CODE	Mount BANK in SLOT. wValue = mode<<8 | bank, wIndex = slot. Status 0 ok, 1 bad slot, 2 bank >= count, 3 mode >= 0x10, 4 empty title, 5 not ready/locked, 6 token mismatch (build A).
 0x05	slots/op05_unmount_slot.py	VERIFIED-IN-CODE	Unmount SLOT (wIndex): if slot table entry is 0x0F, calls unmount 0x25454; replies 0.
-0x09	flash/op09_soft_restart.py	VERIFIED-IN-CODE	wValue 0x1234: exits the app main loop and re-runs init (soft restart; the IN times out on success). Wrong wValue -> 2. DANGEROUS: avoid.
+0x09	flash/op09_soft_restart.py	VERIFIED-IN-CODE	wValue 0x1234: begins a firmware update: the app hands over to the updater, which ERASES the app area, then waits for 0x0A blocks and 0x0B (FORMAT.md "Firmware update over USB"). Wrong wValue -> 2. DESTRUCTIVE: use Flash firmware over USB.
 0x0C	titles/op0C_read_title.py	VERIFIED-IN-CODE	Read the first 0x44 bytes of BANK's title sector ('SES:' + name; wLength MUST be 0x44). wValue = bank (< bank count). Needs the ready guard (unlocked, state 6). Deferred job 0x223E6.
 0x0D	auth/op0D_upload_staging.py	VERIFIED-IN-CODE	OUT exactly 0x100 bytes into staging 0xB758 (TEA input, or the title before 0x0F).
 0x0E	write/op0E_arm_bank_write.py	VERIFIED-IN-CODE	Arm BANK for writing: ZEROES ITS TITLE SECTOR, sets write LBA = bank*9,200,000+2048. 1 range, 2 bank is MOUNTED (eject first), 3 not ready/locked; after job 0 armed. Deferred. DESTRUCTIVE.

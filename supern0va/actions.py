@@ -40,7 +40,7 @@ ACTIONS = [
     Action("board.verify", "Verify board (device authentication)", "starlight_usb/auth/op1C + op29 (fw/odem_auth.py)"),
     Action("board.dump_flash", "Dump flash…", "starlight_usb/flows/dump_flash.py"),
     Action("board.patch_dongle", "Patch the dongle check out of a NOR image…", "nodongle.py (offline; flash with a programmer)"),
-    Action("board.flash_firmware", "Flash firmware…", "starlight_usb/flash/op09_soft_restart.py (+ flash protocol, untraced)", True),
+    Action("board.flash_firmware", "Flash firmware over USB…", "starlight_usb/flows/flash_firmware.py (0x09/0x0A/0x0B)", True),
     # banks
     Action("bank.refresh", "Refresh bank list", "starlight_usb/flows/list_banks.py"),
     Action("bank.query_protection", "Is bank protected?", "starlight_usb/titles/op1E_query_protection.py"),
@@ -67,6 +67,22 @@ ACTIONS = [
     Action("menu.add_channel", "Add a channel (WAD title) entry to the menu", "config.txt WADxxxxT_ + main.dol patch"),
     Action("menu.rebuild", "Build a menu .grvl + .irvl with the new game list", "menurepack.py mkconfig + build"),
     Action("menu.make_tpl", "Make box-art TPL from image", "ng3hdd.make_tpl / starlight.py"),
+    # HDD image mode (offline: image files or an unlocked drive)
+    Action("hdd.open", "Open an HDD image", "starlight.py list/info"),
+    Action("hdd.open_drive", "Open a Starlight drive (Linux, read-only)", "starlight.py list on /dev/sdX"),
+    Action("hdd.unlock", "Unlock a drive (ATA password from a NOR image)", "ata_unlock.py (backend/ataunlock.py)", True),
+    Action("hdd.backup_table", "Back up the bank table", "dd bs=512 count=64"),
+    Action("hdd.info", "Bank info", "starlight.py info"),
+    Action("hdd.verify", "Verify a bank's block sum", "starlight.py blocksum HDD:BANK"),
+    Action("hdd.extract", "Extract .irvl + .grvl", "starlight.py rawextract --full"),
+    Action("hdd.export_art", "Export box art", "starlight.py tpl-extract --png"),
+    Action("hdd.write_bank", "Write a .grvl into a slot", "starlight.py write", True),
+    Action("hdd.rename", "Rename a bank", "title sector +0x00", True),
+    Action("hdd.delete", "Delete a bank (clear its title sector)", "title sector", True),
+    Action("hdd.clear_token", "Clear a bank's start token", "title sector +0x44", True),
+    Action("hdd.checks_from_irvl", "Restore block sum/count from the .irvl", "title sector +0x4C/+0x50", True),
+    Action("hdd.recompute", "Recompute a bank's block sum", "starlight.py blocksum", True),
+    Action("hdd.replace_art", "Replace box art / rating screen", "starlight.py tpl-write", True),
     # raw usb
     Action("usb.send_raw", "Send USB command", "starlight_usb/<group>/opXX_*.py"),
 ]

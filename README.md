@@ -16,7 +16,8 @@ then unplug and replug the board.
 | Wii | Check the Wii slot, Send to Wii, Eject |
 | Write a game | Build a .grvl (bank) + .irvl (title sector) from a debug-signed ISO or a scrambled rip, optionally with box art; verify them; extract and verify banks of an HDD image; write to the board |
 | Menu builder | New game list (config.txt) and box art for a 1.01 / 2.00 / 3.00 menu disc, built into a bank-1 .grvl + .irvl |
-| Board and firmware | Unit info, read state / ID block / bank count / status bytes (0x01, 0x65, 0x6E), unlock (0x13 or TEA), lock, verify board, dump flash, patch out the dongle check (NOR image) |
+| Board and firmware | Unit info, read state / ID block / bank count / status bytes (0x01, 0x65, 0x6E), unlock (0x13 or TEA), lock, verify board, dump flash, patch out the dongle check (NOR image), flash firmware over USB |
+| HDD image | Open an HDD image (or, on Linux, an unlocked drive): list every slot, bank info, verify, extract .irvl + .grvl, export box art; with "Allow changes": write a bank, rename, delete, clear token, restore checks, replace box art. Unlock a locked drive (ATA password from a NOR image) |
 | Log | Every command and its result |
 
 Retail-signed discs must be re-signed with the debug keys first (for example with GerbilSoft's rvthtool).
@@ -155,8 +156,15 @@ writes a `-NODONGLE` copy that serves the menu and games without the dongle (con
 
 Every firmware build has one RAM byte that the 27 Wii drive-command handlers test before serving (0 = serve,
 nonzero = refuse with error 0xAC). Only the dongle handshake writes it, and it sets it to 1 with `MOVB RL4,#1`. The patch
-turns each of those into `MOVB RL4,#0`, then repairs the app checksum header. Nothing else changes: HDD unlock, X-Wall
-3DES key and serving code are untouched.
+turns each of those into `MOVB RL4,#0` and keeps the checksums valid. Nothing else changes: HDD unlock, X-Wall 3DES key
+and serving code are untouched.
+
+Checksums (v1.9.0): C/D have one header (0x30000), which is rewritten. A/B have two: 0x10000 (checked by the boot loader
+at power-on) and 0x20000 (checked when a USB firmware update finishes). SES keeps the 0x20000 region summing to 0 with
+balance bytes at the end of the NOR; the patch does the same (the last byte, 0x7FFFF, gets 0x50 on A and 0x40 on B), so
+the 0x10000 checksum doesn't change and both stay valid. v1.8.0 instead rewrote the 0x10000 checksum and left 0x20000
+stale: that works with a programmer but not for Flash firmware over USB. Patching such an image again converts it (056's
+old NODONGLE file converts to exactly the new output).
 
 | Build | Firmware | Units | Flag | `=1` stores patched | Checksum header |
 |---|---|---|---|---|---|
@@ -167,14 +175,61 @@ turns each of those into `MOVB RL4,#0`, then repairs the app checksum header. No
 
 Safety rules built in: only images whose code matches one of these builds byte for byte are patched (anything else
 is refused); the checksum must be valid before patching; already-patched images are recognised; the original file is
-never changed. Flash the copy **to the same unit** (the ID block holds its serial) with a **hardware programmer**, and
-keep the original. Not tested on hardware yet. For unit 056 the output is identical to the earlier hand-made NODONGLE
-image.
+never changed. Flash the copy **to the same unit** (the ID block holds its serial) with a hardware programmer or with
+Flash firmware over USB, and keep the original. Not tested on hardware yet.
 
 On builds A, C and D the dongle flag also holds HDD start-up (the drive is never identified while the flag is set),
 so on 1.40/1.28 boards with no dongle the HDD never comes up. The patch removes that too. The `FD00.10` tests in C and D
 are not a second dongle check: in C the bit means "drive init finished", in D it is the drive-timeout restart bit.
 (v1.8.1)
+
+## Flash firmware over USB (v1.9.0)
+**Board and firmware → Flash firmware over USB…** writes a NOR image's application area with the board's own updater,
+the protocol the LodgeNet GameCube unit uses (BeginFlashUpdate / ProgramFlashBlock / EndFlashUpdate), traced in all four
+builds (FORMAT.md, "Firmware update over USB"). Standalone: `starlight_usb/flows/flash_firmware.py` (`--simulate`
+runs the whole thing against the simulator).
+
+1. Reads the whole flash first and saves it next to the image as `<serial>-NOR-before-usbflash-<time>.bin`.
+2. Checks the image: a known build (original or dongle-patched), the board's build, this unit's ID block, valid
+   checksums, and identical to the board everywhere the update doesn't rewrite. Asks you to type the serial.
+3. **0x09** (wValue 0x1234): the app hands over and the updater erases the update area, then answers 0.
+4. **0x0A** × N: 256-byte blocks, written in order (the block number is ignored). On 0.76/0.70 every block is read back
+   with 0x69.
+5. **0x0B**: the updater checks the checksum and starts the new firmware. supern0va reconnects; then Dump flash and
+   compare with the image.
+
+| Build | Who writes | Area | Final check | Read-back | Update mode (0x02) |
+|---|---|---|---|---|---|
+| 0.76 / 0.70 | updater stage in the app image (0x10000-0x1FFFF, never erased) | 0x20000-0x7FFFF | header 0x20000 | yes | 9 |
+| 1.40 / 1.28 | boot loader | 0x30000-0x7FFFF | header 0x30000 | no | 3 |
+
+If anything fails after the erase, the board stays in update mode: Connect says so, and running Flash firmware again
+(with the backup file) erases and rewrites from the start. If power is lost mid-update, a 1.40/1.28 board's boot loader
+loads the FPGA itself and comes back on the same connector as **1398:0051**, where Flash firmware works too. A 0.76/0.70
+board's boot loader only uses the C161's own USB port (also 1398:0051); whether that port reaches a connector is
+unknown, so keep the programmer and the backup at hand. Tested end to end (GUI included) against a simulator of the
+traced protocol with all nine NOR dumps, including failed writes, dropped blocks, cancel and retry; **never run on a
+real board**.
+
+## HDD image (v1.9.0)
+A page that works on an HDD image file, or on Linux a Starlight drive, with no board involved. **Open image…** /
+**Open drive…** (read-only; drives need root). The list shows every slot up to the last that fits, with name, block
+count, block sum, flags, token and notes (menu, box art, dual-layer and its second slot, token, blank checks, past the
+end of the image).
+
+- Read-only: Info (SDK header, disc ID and title, partitions with signer and IOS, art present), Verify (block sum and
+  count against the table), Extract (.irvl + .grvl exactly as stored, art included), Export art (.tpl + .png).
+- With **Allow changes**: Write bank here (a .grvl, with its .irvl if it's next to it, otherwise a name), Rename,
+  Delete (clears the title sector; data stays), Clear token, Checks from .irvl, Recompute sum, Replace art.
+- Every change copies the whole 0x8000-byte table first (`<image>.table-<time>.bin`, drives: `~/supern0va-table-backups`).
+  Writing a bank clears its title sector(s) first and writes the new one last, so a cancelled write leaves the slot
+  empty; with an .irvl, the data's block sum must match it or no title is written. Drives need you to type WRITE.
+- **Unlock drive…** (Linux, root, native SATA/PATA port): sends ATA SECURITY UNLOCK as the board does (user password,
+  the 32 bytes before the 3DES key in any Starlight NOR image, identical in all four builds). It shows the drive's
+  security state first and refuses to send if the drive is frozen or out of attempts; one attempt per click.
+  Standalone: `ataunlock.py /dev/sdX status|unlock NOR.bin` in starlight_tools.
+
+Tested on synthetic sparse images (all operations, plus refusals and cancel); not yet on a real drive.
 
 ## Wii
 **Send to Wii** mounts the selected game (or one picked from a list) on slot 0 with 0x04 (unlocking first if needed;

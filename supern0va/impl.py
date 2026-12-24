@@ -8,6 +8,8 @@ def _board(win):
     st = win.state
     if not st.connected or st.board is None:
         raise RuntimeError("not connected: click Connect first")
+    if getattr(st, "flashing", False):
+        raise RuntimeError("a firmware update is running: wait for it to finish")
     return st.board, bool(st.port_info and st.port_info["is_dev_port"])
 
 
@@ -101,6 +103,14 @@ def _wait_ready(win, t0, err_since):
         win.log("[ready] 0x02 -> %d: %s (after %.1f s)" % (v, txt, waited))
         st.ready_last = v
     again = lambda: _later(500, lambda: _wait_ready(win, t0, err_since))
+    st.update_mode = v if v in bb.UPDATE_MODE else None
+    if v in bb.UPDATE_MODE:
+        st.banner = ("The board is in firmware-update mode (0x02 = %d): its %s is answering and the app isn't running, "
+                     "usually after an interrupted firmware update. Only Board > Flash firmware over USB works now: "
+                     "run it again with this unit's image." % (v, "boot loader" if v == 3 else "updater"))
+        win.connect_btn.setText("Connected\nclick to refresh")
+        win.log("[ready] " + st.banner)
+        win.refresh_pages(); return
     if v == 1:
         s, _ = bb.read_state(st.board)
         if s != bb.STATE_READY and waited < READY_TIMEOUT_S:
@@ -188,12 +198,23 @@ def board_patch_dongle(win):
     unit = getattr(win.state, "id_block", None)
     if unit and info["serial"] and info["serial"] not in str(unit):
         serial_note = "\n\nWARNING: this image is from %s, not the connected unit." % info["serial"]
-    msg = ("%s\n\nNote: %s.\n\nThe patch changes %d bytes so the dongle flag (0x%04X) can never be set to 'refuse', "
-           "then repairs the checksum at 0x%X (0x%04X -> 0x%04X):\n%s\n\nThe original file isn't changed. Flash the copy "
-           "with a hardware NOR programmer, only to unit %s (the image holds its serial and ID block). Keep the original to "
-           "flash back. This patch hasn't been tested on hardware.%s\n\nSave the patched copy?" % (
-               nd.describe(info), info["note"], len(info["sites"]), info["flag"], info["header"], info["stored_ck"],
-               info["new_ck"], sites, info["serial"], serial_note))
+    if info.get("converted"):
+        what = ("This image was patched by v1.8.0, which left the 0x20000 checksum stale. The copy restores the factory "
+                "checksum at 0x10000 (0x%04X) and sets the balance byte at 0x%X to 0x%02X, so both checksums are valid "
+                "again (needed for Flash firmware over USB)." % (info["new_ck"], info["balance"], info["balance_set"]))
+    elif info.get("balance_set") is not None:
+        what = ("The patch changes %d bytes so the dongle flag (0x%04X) can never be set to 'refuse':\n%s\nand sets the "
+                "balance byte at 0x%X to 0x%02X (as SES does), so both checksums (0x10000 and 0x20000) stay valid and "
+                "the 0x10000 checksum is unchanged." % (len(info["sites"]), info["flag"], sites, info["balance"],
+                                                         info["balance_set"]))
+    else:
+        what = ("The patch changes %d bytes so the dongle flag (0x%04X) can never be set to 'refuse', then repairs the "
+                "checksum at 0x%X (0x%04X -> 0x%04X):\n%s" % (len(info["sites"]), info["flag"], info["header"],
+                                                               info["stored_ck"], info["new_ck"], sites))
+    msg = ("%s\n\nNote: %s.\n\n%s\n\nThe original file isn't changed. Flash the copy with a hardware NOR programmer "
+           "or with Flash firmware over USB, only to unit %s (the image holds its serial and ID block). Keep the "
+           "original to flash back. This patch hasn't been tested on hardware.%s\n\nSave the patched copy?" % (
+               nd.describe(info), info["note"], what, info["serial"], serial_note))
     if QMessageBox.question(win, "Patch out dongle check", msg) != QMessageBox.Yes:
         return None
     out, _ = QFileDialog.getSaveFileName(win, "Save patched NOR image", os.path.splitext(src)[0] + "-NODONGLE.bin",
@@ -204,7 +225,9 @@ def board_patch_dongle(win):
         raise RuntimeError("choose a different name: the original must be kept")
     with open(out, "wb") as f:
         f.write(new)
-    win.log("[nodongle] wrote %s (build %s, %d sites, checksum 0x%04X)" % (out, info["build"], len(info["sites"]), info["new_ck"]))
+    win.log("[nodongle] wrote %s (build %s, %d sites, checksum 0x%X = 0x%04X%s)" % (
+        out, info["build"], len(info["sites"]), info["header"], info["new_ck"],
+        ", balance byte 0x%X = 0x%02X" % (info["balance"], info["balance_set"]) if info.get("balance_set") is not None else ""))
     return out
 
 
@@ -377,6 +400,146 @@ def board_dump_flash(win):
     bank_refresh(win, quiet=True)                               # 0x69 overwrote the title buffer
     win.refresh_pages()
     return path
+
+
+def _dump_nor(win, brd, label, start=0, size=None):
+    """Read flash over 0x69 in the GUI thread with a progress dialog (as Dump flash does)."""
+    from PySide6.QtWidgets import QProgressDialog, QApplication
+    from PySide6.QtCore import Qt
+    size = bflash.FLASH_SIZE - start if size is None else size
+    dlg = QProgressDialog(label, "Cancel", 0, size, win)
+    dlg.setWindowTitle(label); dlg.setWindowModality(Qt.WindowModal); dlg.setMinimumDuration(0)
+    trace, brd.trace = brd.trace, (lambda m: None)
+
+    def prog(done, total):
+        dlg.setValue(done)
+        QApplication.processEvents()
+    try:
+        return bflash.dump(brd, start, size, prog, dlg.wasCanceled)
+    finally:
+        brd.trace = trace
+        dlg.close()
+
+
+def board_flash_firmware(win):
+    """Flash a NOR image's app area over USB with the board's own updater (0x09 / 0x0A / 0x0B). See usbflash.py."""
+    import time
+    from PySide6.QtWidgets import QFileDialog, QMessageBox, QInputDialog
+    from .backend import nodongle as nd, usbflash as uf
+    st = win.state
+    brd, devport = _board(win)
+    info = st.port_info
+    v = brd.ctrl_in(0x02, 0, 0, 1)[0]
+    if v in uf.UPDATE_STATES:
+        mode = "recovery" if info["pid"] == 0x0051 else "update"
+    elif info["pid"] == 0x0051:
+        raise RuntimeError("this is the dev port with the app running (0x02 = %d); flash over the high-speed port "
+                           "(1398:000A)" % v)
+    else:
+        mode = "app"
+    board_build = (info.get("build") or "")[:1] or None
+    win.log("[flash] board: %s, 0x02 = %d -> %s mode" % (bconnect.summary(info), v, mode))
+    start_dir = os.path.dirname(getattr(st, "flash_dump", None) or "") or ""
+    src, _ = QFileDialog.getOpenFileName(win, "NOR image to flash (512 KiB)", start_dir, "NOR image (*.bin);;All files (*)")
+    if not src:
+        return None
+    image = open(src, "rb").read()
+    ii = nd.identify(image)
+    win.log("[flash] image %s: %s" % (os.path.basename(src), nd.describe(ii)))
+    if not ii["build"]:
+        raise RuntimeError("unknown firmware image: only the four known builds are flashed")
+    if mode == "app" and board_build and board_build != ii["build"]:
+        raise RuntimeError("the board runs build %s (bcdDevice), the image is build %s" % (board_build, ii["build"]))
+    bcd_usb = getattr(info.get("dev"), "bcdUSB", None)
+    target = uf.target_for(ii["build"], mode, bcd_usb)
+    if mode == "recovery" and bcd_usb is not None and uf.target_for(None, "recovery", bcd_usb) != target:
+        raise RuntimeError("the boot loader on 1398:0051 (bcdUSB 0x%04X) isn't the image's build family" % bcd_usb)
+
+    # what the board holds now: a fresh USB dump in app mode (also the backup), otherwise this unit's backup file
+    serial = ii["serial"]
+    if mode == "app":
+        board_nor = _dump_nor(win, brd, "Reading the board's flash (backup before flashing)…")
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        bak = os.path.join(os.path.dirname(src), "%s-NOR-before-usbflash-%s.bin" % (
+            board_nor[0x4000:0x400E].decode("latin-1", "replace").strip("\0 \xff") or "board", stamp))
+        with open(bak, "wb") as f:
+            f.write(board_nor)
+        win.log("[flash] backup of the board's flash saved: %s (%s)" % (bak, bflash.summary(board_nor)))
+        st.flash_dump = bak
+    else:
+        QMessageBox.information(win, "Flash firmware over USB",
+                                "The board is in update mode, so its flash can't be read first. Choose this unit's "
+                                "backup NOR (the one saved before the last attempt, or a programmer dump).")
+        bak, _ = QFileDialog.getOpenFileName(win, "This unit's backup NOR", start_dir, "NOR image (*.bin);;All files (*)")
+        if not bak:
+            return None
+        board_nor = open(bak, "rb").read()
+        if uf.TARGETS[target]["readback"]:          # the A/B updater can read flash: check what stays matches
+            low = _dump_nor(win, brd, "Checking the flash below 0x%X…" % uf.TARGETS[target]["start"], 0,
+                            uf.TARGETS[target]["start"])
+            if not uf._same_outside(low, board_nor, len(low)):
+                raise RuntimeError("the board's flash below 0x%X doesn't match the backup file: wrong backup or wrong "
+                                   "unit" % uf.TARGETS[target]["start"])
+    try:
+        p = uf.plan(image, target, board_nor, allow_same=(mode != "app"))
+    except uf.FlashError as e:
+        QMessageBox.warning(win, "Flash firmware over USB", str(e))
+        win.log("[flash] not flashed: %s" % e)
+        return None
+    risk = ("If power or USB is lost after the erase, the board comes back as 1398:0051 on the same connector "
+            "(its boot loader loads the FPGA itself), and Flash firmware can be run again."
+            if target == "CD-boot" else
+            "If power is lost after the erase, a 0.76/0.70 board's boot loader only listens on the C161's own USB port "
+            "(1398:0051). It isn't known whether that port reaches a connector, so you may need the hardware "
+            "programmer and your backup. If only USB drops, the updater keeps waiting: run Flash firmware again.")
+    msg = ("Flash %s to unit %s over USB?\n\n"
+           "Image: build %s (firmware %s)%s; %d bytes differ from what the board has.\n"
+           "Board: %s mode; the %s will erase 0x%05X-0x7FFFF, write %d blocks of 256 bytes%s, then check the "
+           "checksum at 0x%X (0x0B) and start the new firmware.\n"
+           "Backup: %s\n\n%s\n\n"
+           "The update protocol was traced from the firmware and tested against a simulator, but it has NEVER been "
+           "run on a real board. Keep the backup and a programmer at hand." % (
+               os.path.basename(src), serial, p["build"], p["version"], ", dongle check patched" if p["patched"] else "",
+               p.get("changed_bytes", 0), mode, p["who"], p["start"], p["blocks"],
+               ", reading each one back" if p["readback"] else "", p["header"], bak, risk))
+    if QMessageBox.warning(win, "Flash firmware over USB", msg, QMessageBox.Yes | QMessageBox.Cancel,
+                           QMessageBox.Cancel) != QMessageBox.Yes:
+        return None
+    typed, ok = QInputDialog.getText(win, "Flash firmware over USB", "Type the unit's serial (%s) to start:" % serial)
+    if not ok or typed.strip() != serial:
+        win.log("[flash] cancelled (serial not confirmed)")
+        return None
+    st.flashing = True
+    saved_trace = brd.trace
+    brd.trace = lambda m: None                       # ~3000 requests: keep them out of the log
+
+    def work(job):
+        prog = lambda done, total: job.progress.emit(done * 0x100, total * 0x100, "Writing firmware")
+        canc = lambda: job.cancel
+        return uf.Flasher(brd, log=job.message.emit, progress=prog, cancelled=canc).run(image, p, mode)
+
+    def done(res):
+        st.flashing, brd.trace = False, saved_trace
+        win.log("[flash] done: %d blocks in %.0f s. The new firmware is starting; reconnecting in 8 s. Then run Dump "
+                "flash and compare with %s to confirm." % (res["blocks"], res["seconds"], src))
+        st.last_flashed = src
+        QMessageBox.information(win, "Flash firmware over USB", "Done: the board accepted the new firmware (0x0B OK) and "
+                                "is starting it. supern0va reconnects in 8 s; then use Dump flash and compare with the "
+                                "image to confirm.")
+        _later(8000, lambda: _safe(win, board_connect, win))
+
+    job = run_job(win, "Flashing firmware", work, done)
+    if job is not None:
+        def failed(e):
+            st.flashing, brd.trace = False, saved_trace
+            QMessageBox.critical(win, "Flash firmware over USB",
+                                 "The update stopped:\n\n%s\n\nThe board is most likely in update mode now (0x02 = 3 "
+                                 "or 9). Don't power it off: run Flash firmware again with the same image to retry. "
+                                 "Backup: %s" % (e.splitlines()[0], bak))
+        job.failed.connect(failed)
+    else:
+        st.flashing, brd.trace = False, saved_trace
+    return job
 
 
 # ---------------------------------------------------------------- write a game
@@ -1002,6 +1165,9 @@ def register(reg):
     reg.implement("menu.add_channel", menu_add_channel)
     reg.implement("board.status_regs", board_status_regs)
     reg.implement("board.patch_dongle", board_patch_dongle)
+    reg.implement("board.flash_firmware", board_flash_firmware)
+    from . import impl_hdd
+    impl_hdd.register(reg)
     reg.implement("slot.mount", slot_mount)
     reg.implement("slot.unmount", slot_unmount)
     reg.implement("board.verify", board_verify)

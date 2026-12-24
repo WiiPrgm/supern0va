@@ -126,7 +126,10 @@ def unlock_tea(board, dev=False, zero_token=True):
 
 # ---------------------------------------------------------------- readiness (0x02)
 READY = {0: "idle: drive not up yet", 1: "drive ready", 2: "locked", 4: "drive fault",
-         5: "error code 1 pending", 6: "error code 2 pending", 7: "error code 3 pending", 8: "error code 5 pending"}
+         5: "error code 1 pending", 6: "error code 2 pending", 7: "error code 3 pending", 8: "error code 5 pending",
+         3: "firmware-update mode (boot loader answering, app not running)",
+         9: "firmware-update mode (0.76/0.70 updater answering, app not running)"}
+UPDATE_MODE = (3, 9)            # never answered by the app (backend/usbflash.py)
 
 
 def read_ready(board, dev=False):

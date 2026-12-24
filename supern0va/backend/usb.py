@@ -35,18 +35,18 @@ class Board:
         except Exception:
             pass
 
-    def ctrl_in(self, req, value=0, index=0, length=1):
+    def ctrl_in(self, req, value=0, index=0, length=1, timeout=None):
         self.trace("IN  bReq=0x%02X wValue=0x%04X wIndex=0x%04X wLength=%d" % (req, value, index, length))
         if self.dry:
             return None
-        return bytes(self.dev.ctrl_transfer(IN, req, value, index, length, self.timeout))
+        return bytes(self.dev.ctrl_transfer(IN, req, value, index, length, timeout or self.timeout))
 
-    def ctrl_out(self, req, value=0, index=0, data=b""):
+    def ctrl_out(self, req, value=0, index=0, data=b"", timeout=None):
         self.trace("OUT bReq=0x%02X wValue=0x%04X wIndex=0x%04X wLength=%d data=%s" %
               (req, value, index, len(data), data[:16].hex() + ("..." if len(data) > 16 else "")))
         if self.dry:
             return len(data)
-        return self.dev.ctrl_transfer(OUT, req, value, index, data, self.timeout)
+        return self.dev.ctrl_transfer(OUT, req, value, index, data, timeout or self.timeout)
 
     def bulk_out(self, data, ep=BULK_OUT):
         if self.dry:
