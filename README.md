@@ -16,7 +16,7 @@ then unplug and replug the board.
 | Wii | Check the Wii slot, Send to Wii, Eject |
 | Write a game | Build a .grvl (bank) + .irvl (title sector) from a debug-signed ISO or a scrambled rip, optionally with box art; verify them; extract and verify banks of an HDD image; write to the board |
 | Menu builder | New game list and box art for a 1.01 / 1.02 / 2.00 / 3.00 menu disc (1.02: its disc-root box/rating files by position), built into a bank-1 .grvl + .irvl; 3.00 Wii Remote shortcuts; check any config.txt with each menu's own loader |
-| Board and firmware | Unit info, read state / ID block / bank count / status bytes (0x01, 0x65, 0x6E), unlock (0x13 or TEA), lock, verify board, dump flash, patch firmware (dongle check, Send to Wii lock, real eject; NOR image), flash firmware over USB |
+| Board and firmware | Unit info, read state / ID block / bank count / status bytes (0x01, 0x65, 0x6E; A/B 0x6F decoded; C/D 0x4E, 0x52), unlock (0x13 or TEA), lock, verify board, dump flash, patch firmware (dongle check, Send to Wii lock, real eject; NOR image), flash firmware over USB |
 | HDD image | Open an HDD image (or, on Linux, an unlocked drive): list every slot, bank info, verify, extract .irvl + .grvl, export box art; with "Allow changes": write a bank, rename, delete, clear token, restore checks, replace box art. Unlock a locked drive (ATA password from a NOR image) |
 | Log | Every command and its result |
 

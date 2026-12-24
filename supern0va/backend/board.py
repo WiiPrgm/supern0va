@@ -34,13 +34,36 @@ def read_state(board, dev=False):
     return v, ("ready" if v == STATE_READY else "not ready")
 
 
-def read_status_regs(board, dev=False):
+def read_status_regs(board, dev=False, build=None):
     """Read-only status bytes: 0x01 mode byte 0xB281 (1), 0x65 bytes 0xB73B/0xB73C (2),
-    0x6E low 16 bits of the write accumulator (2; the block sum so far during a write)."""
+    0x6E low 16 bits of the write accumulator (2; the block sum so far during a write).
+    By build (bcdDevice): A/B also 0x6F (last event, decode_6f); C/D also 0x4E (small-bank count) and
+    0x52 (small-bank load progress, image / 1 MiB area, in percent). All read-only."""
     mode = board.ctrl_in(0x01, 0, 0, 1)[0]
     r65 = bytes(board.ctrl_in(0x65, 0, 0, 2))
     acc = int.from_bytes(bytes(board.ctrl_in(0x6E, 0, 0, 2)), "little")
-    return {"mode": mode, "b73b": r65[0], "b73c": r65[1], "accumulator": acc}
+    out = {"mode": mode, "b73b": r65[0], "b73c": r65[1], "accumulator": acc}
+    b = (build or "")[:1]
+    if b in ("A", "B") and not dev:
+        out["event"] = int.from_bytes(bytes(board.ctrl_in(0x6F, 0, 0, 4)), "little")
+    elif b in ("C", "D") and not dev:
+        out["small_banks"] = board.ctrl_in(0x4E, 0, 0, 1)[0]
+        out["small_progress"] = (board.ctrl_in(0x52, 0, 0, 1)[0], board.ctrl_in(0x52, 0, 1, 1)[0])
+    return out
+
+
+def decode_6f(v):
+    """A/B 0x6F (0xBD4E): the last value either path wrote. Each title-sector read stores the title's block count
+    (+0x50), and the dongle handshake stores its step: 1-3, 4 = handshake passed (dongle flag set), 0x70/0x80 +
+    flag = its other exits (0x24942 / 0x249CA). 0 = nothing since power-on."""
+    if v == 0:
+        return "nothing recorded since power-on"
+    if 1 <= v <= 4:
+        return "dongle handshake step %d%s" % (v, " (passed: dongle flag set)" if v == 4 else "")
+    if v in (0x70, 0x71, 0x80, 0x81):
+        return "dongle handshake exit 0x%02X (flag %d)" % (v & 0xF0, v & 1)
+    return "block count of the last title read: 0x%X (%s)" % (
+        v, "menu-size" if v <= 0x2000 else "dual-layer" if v > 0xF000 else "single-layer")
 
 
 def read_bank_count(board, dev=False):

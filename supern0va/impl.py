@@ -170,9 +170,15 @@ def board_state(win, quiet=False):
 
 def board_status_regs(win):
     brd, dev = _board(win)
-    r = bb.read_status_regs(brd, dev)
+    r = bb.read_status_regs(brd, dev, (st.port_info or {}).get("build"))
     win.log("[status] 0x01 mode byte 0x%02X · 0x65 -> 0x%02X 0x%02X · 0x6E write accumulator 0x%04X" % (
         r["mode"], r["b73b"], r["b73c"], r["accumulator"]))
+    if "event" in r:
+        win.log("[status] 0x6F -> 0x%08X: %s" % (r["event"], bb.decode_6f(r["event"])))
+    if "small_banks" in r:
+        win.log("[status] 0x4E small banks: %d%s · 0x52 load progress: image %d%%, 1 MiB area %d%%" % (
+            r["small_banks"], " (engine off: needs ID byte 0x401E = 0)" if not r["small_banks"] else "",
+            r["small_progress"][0], r["small_progress"][1]))
     return r
 
 
