@@ -39,6 +39,7 @@ ACTIONS = [
     Action("board.lock", "Lock board", "starlight_usb/auth/op13_magic_unlock.py --value 0 --index 0"),
     Action("board.verify", "Verify board (device authentication)", "starlight_usb/auth/op1C + op29 (fw/odem_auth.py)"),
     Action("board.dump_flash", "Dump flash…", "starlight_usb/flows/dump_flash.py"),
+    Action("board.patch_dongle", "Patch the dongle check out of a NOR image…", "nodongle.py (offline; flash with a programmer)"),
     Action("board.flash_firmware", "Flash firmware…", "starlight_usb/flash/op09_soft_restart.py (+ flash protocol, untraced)", True),
     # banks
     Action("bank.refresh", "Refresh bank list", "starlight_usb/flows/list_banks.py"),

@@ -38,6 +38,10 @@ class BoardPage(Page):
         auth.lay.addWidget(action_button("Dump flash…", "board.dump_flash", registry, "Primary"))
         auth.lay.addWidget(muted("Reads all 512 KB of the board's flash over USB (command 0x69) into a .bin file, "
                                  "then offers to compare it with an existing NOR dump."))
+        auth.lay.addWidget(action_button("Patch out dongle check…", "board.patch_dongle", registry))
+        auth.lay.addWidget(muted("Makes a patched copy of a NOR image (from Dump flash or a programmer) that serves the menu "
+                                 "and games without the dongle. Known builds only: 0.70, 0.76, 1.28, 1.40. Flash it with a "
+                                 "hardware programmer, to the same unit. Untested on hardware."))
         auth.lay.addWidget(action_button("Flash firmware…", "board.flash_firmware", registry, "Danger"))
         auth.lay.addStretch(1)
         row.addWidget(auth, 1)

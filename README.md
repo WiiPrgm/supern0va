@@ -16,7 +16,7 @@ then unplug and replug the board.
 | Wii | Check the Wii slot, Send to Wii, Eject |
 | Write a game | Build a .grvl (bank) + .irvl (title sector) from a debug-signed ISO or a scrambled rip, optionally with box art; verify them; extract and verify banks of an HDD image; write to the board |
 | Menu builder | New game list (config.txt) and box art for a 1.01 / 2.00 / 3.00 menu disc, built into a bank-1 .grvl + .irvl |
-| Board and firmware | Unit info, read state / ID block / bank count / status bytes (0x01, 0x65, 0x6E), unlock (0x13 or TEA), lock, verify board, dump flash |
+| Board and firmware | Unit info, read state / ID block / bank count / status bytes (0x01, 0x65, 0x6E), unlock (0x13 or TEA), lock, verify board, dump flash, patch out the dongle check (NOR image) |
 | Log | Every command and its result |
 
 Retail-signed discs must be re-signed with the debug keys first (for example with GerbilSoft's rvthtool).
@@ -147,6 +147,29 @@ signature. Not yet booted in Dolphin or on a unit; keep the old menu's .grvl to 
 
 **Fixed in v1.3.0:** plain SES ISOs (0x118258000 / 0x118260000 bytes: disc + zero padding) were taken for
 dual-layer discs, so Build made an 8.5 GB bank. They are single-layer now.
+
+## Patch out the dongle check (v1.8.0)
+**Board and firmware → Patch out dongle check…** reads a 512 KiB NOR image (a Dump flash file or a programmer dump) and
+writes a `-NODONGLE` copy that serves the menu and games without the dongle (controller-select PCB). Standalone:
+`python3 nodongle.py NOR.bin` in starlight_tools.
+
+Every firmware build has one RAM byte that the 27 Wii drive-command handlers test before serving (0 = serve,
+nonzero = refuse with error 0xAC). Only the dongle handshake writes it, and it sets it to 1 with `MOVB RL4,#1`. The patch
+turns each of those into `MOVB RL4,#0`, then repairs the app checksum header. Nothing else changes: HDD unlock, X-Wall
+3DES key and serving code are untouched.
+
+| Build | Firmware | Units | Flag | `=1` stores patched | Checksum header |
+|---|---|---|---|---|---|
+| A | 0.76 | 056, 175, 628, 895, 1192 | 0xBAC3 | 5 (0x2495C, 0x249B0, 0x24C74, 0x24CE4, 0x24D26) | 0x10000 |
+| B | 0.70 | 085 | 0xBAC3 | 4 (0x24650, 0x24968, 0x249D8, 0x24A1A) | 0x10000 |
+| C | 1.40 | 1327, 1443 | 0xBAF9 | 6 (0x360B6, 0x360DE, 0x36130, 0x363C2, 0x36432, 0x36472) | 0x30000 |
+| D | 1.28 | HT081 | 0xBACD | 6 (0x352B8, 0x352E0, 0x35332, 0x355C4, 0x35634, 0x35674) | 0x30000 |
+
+Safety rules built in: only images whose code matches one of these builds byte for byte are patched (anything else
+is refused); the checksum must be valid before patching; already-patched images are recognised; the original file is
+never changed. Flash the copy **to the same unit** (the ID block holds its serial) with a **hardware programmer**, and
+keep the original. Not tested on hardware yet. Builds C and D also have untraced `FD00.10` tests that might be a second
+check. For unit 056 the output is identical to the earlier hand-made NODONGLE image.
 
 ## Wii
 **Send to Wii** mounts the selected game (or one picked from a list) on slot 0 with 0x04 (unlocking first if needed;

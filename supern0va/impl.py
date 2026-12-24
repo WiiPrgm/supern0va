@@ -166,6 +166,48 @@ def board_status_regs(win):
     return r
 
 
+def board_patch_dongle(win):
+    """Offline: read a NOR image, identify the build, write a -NODONGLE copy with the flag stores changed to 0."""
+    from PySide6.QtWidgets import QFileDialog, QMessageBox
+    from .backend import nodongle as nd
+    start = getattr(win.state, "flash_dump", None) or ""
+    src, _ = QFileDialog.getOpenFileName(win, "NOR image to patch (512 KiB)", start, "NOR image (*.bin);;All files (*)")
+    if not src:
+        return None
+    d = open(src, "rb").read()
+    info = nd.identify(d)
+    win.log("[nodongle] %s: %s" % (os.path.basename(src), nd.describe(info)))
+    try:
+        new, info = nd.patch(d)
+    except nd.PatchError as e:
+        QMessageBox.warning(win, "Patch out dongle check", "%s\n\n%s" % (nd.describe(info), e))
+        win.log("[nodongle] not patched: %s" % e)
+        return None
+    sites = "\n".join("   0x%05X  E1 18 -> E1 08" % s for s in info["sites"])
+    serial_note = ""
+    unit = getattr(win.state, "id_block", None)
+    if unit and info["serial"] and info["serial"] not in str(unit):
+        serial_note = "\n\nWARNING: this image is from %s, not the connected unit." % info["serial"]
+    msg = ("%s\n\nNote: %s.\n\nThe patch changes %d bytes so the dongle flag (0x%04X) can never be set to 'refuse', "
+           "then repairs the checksum at 0x%X (0x%04X -> 0x%04X):\n%s\n\nThe original file isn't changed. Flash the copy "
+           "with a hardware NOR programmer, only to unit %s (the image holds its serial and ID block). Keep the original to "
+           "flash back. This patch hasn't been tested on hardware.%s\n\nSave the patched copy?" % (
+               nd.describe(info), info["note"], len(info["sites"]), info["flag"], info["header"], info["stored_ck"],
+               info["new_ck"], sites, info["serial"], serial_note))
+    if QMessageBox.question(win, "Patch out dongle check", msg) != QMessageBox.Yes:
+        return None
+    out, _ = QFileDialog.getSaveFileName(win, "Save patched NOR image", os.path.splitext(src)[0] + "-NODONGLE.bin",
+                                         "NOR image (*.bin)")
+    if not out:
+        return None
+    if os.path.abspath(out) == os.path.abspath(src):
+        raise RuntimeError("choose a different name: the original must be kept")
+    with open(out, "wb") as f:
+        f.write(new)
+    win.log("[nodongle] wrote %s (build %s, %d sites, checksum 0x%04X)" % (out, info["build"], len(info["sites"]), info["new_ck"]))
+    return out
+
+
 def board_bank_count(win, quiet=False):
     brd, dev = _board(win)
     n = bb.read_bank_count(brd, dev)
@@ -959,6 +1001,7 @@ def register(reg):
     reg.implement("menu.rebuild", menu_rebuild)
     reg.implement("menu.add_channel", menu_add_channel)
     reg.implement("board.status_regs", board_status_regs)
+    reg.implement("board.patch_dongle", board_patch_dongle)
     reg.implement("slot.mount", slot_mount)
     reg.implement("slot.unmount", slot_unmount)
     reg.implement("board.verify", board_verify)
