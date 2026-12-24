@@ -15,7 +15,7 @@ then unplug and replug the board.
 | Banks | List the games on the drive (read on connect), Send to Wii, Delete (clear a bank's title), Write title sector, Restore checks |
 | Wii | Check the Wii slot, Send to Wii, Eject |
 | Write a game | Build a .grvl (bank) + .irvl (title sector) from a debug-signed ISO or a scrambled rip, optionally with box art; verify them; extract and verify banks of an HDD image; write to the board |
-| Menu builder | New game list (config.txt) and box art for a 1.01 / 2.00 / 3.00 menu disc, built into a bank-1 .grvl + .irvl; check any config.txt with each menu's own loader |
+| Menu builder | New game list and box art for a 1.01 / 1.02 / 2.00 / 3.00 menu disc (1.02: its hidden drive-mode list), built into a bank-1 .grvl + .irvl; 3.00 Wii Remote shortcuts; check any config.txt with each menu's own loader |
 | Board and firmware | Unit info, read state / ID block / bank count / status bytes (0x01, 0x65, 0x6E), unlock (0x13 or TEA), lock, verify board, dump flash, patch firmware (dongle check, Send to Wii lock, real eject; NOR image), flash firmware over USB |
 | HDD image | Open an HDD image (or, on Linux, an unlocked drive): list every slot, bank info, verify, extract .irvl + .grvl, export box art; with "Allow changes": write a bank, rename, delete, clear token, restore checks, replace box art. Unlock a locked drive (ATA password from a NOR image) |
 | Log | Every command and its result |
@@ -121,7 +121,7 @@ Building a 4.4 GB bank takes a few minutes; writing takes as long as USB 2.0 all
 Menus 1.01, 2.00 and 3.00 take their game list and box art from `config.txt` and `BOX_`/`ESRB_<name>.tpl` files on the
 menu disc (bank 1). The Menu builder rewrites them:
 1. **Source**: the menu as a debug-signed ISO, a scrambled rip or a .grvl, then **Open**. The version is detected
-   from its main.dol (1.02 has no list; 4.02 lists games from the drive, so neither needs this).
+   from its main.dol (4.02 lists games from the drive, so it doesn't need this; 1.02 is below).
 2. **Debug common key**: `debug_common_key.bin` (16 bytes; not included). Needed to re-sign the disc.
 3. **Games**: fill from the menu's own config, the connected unit's banks, or an HDD image's table, then edit.
    Names have no spaces; a name that matches the old config keeps its art on the disc. Tick Dual-layer for
@@ -146,6 +146,32 @@ menu disc (bank 1). The Menu builder rewrites them:
    be opened on the Write a game page (bank 1).
 Tested on the real 3.00 (Foxwoods) disc: the rebuilt partition passes every cluster hash, H3 and the debug TMD
 signature. Not yet booted in Dolphin or on a unit; keep the old menu's .grvl to write back.
+
+**Menu 1.02 (v1.11.0).** 1.02 has no config.txt: its list is built into main.dol. It also has a hidden "drive
+mode" list that it reads from its own disc when R on GameCube controller 1 is held at power-on, and the builder
+writes your list there:
+- Open a 1.02 disc and the table starts with its built-in 23 boxes; edit as usual.
+- Box art comes from your image, or the disc's `BOX_<name>.tpl`, or else `unknowngame.tpl`.
+- Rating screens: 1.02 picks them by position from a fixed table of file names. Your rating image, or the disc's
+  `ESRB_<name>.tpl`, is copied over the file for that position. Positions 10 and 25 share one file.
+- A box boots bank position + 2, so gaps get filler boxes, as in 1.01. There are no dual-layer games or channels,
+  and at most 34 boxes.
+- With 2–6 boxes, 1.02 repeats them to fill its carousel, and a repeated box boots the wrong bank. The builder
+  pads such a list to 7.
+- **1.02: show this list at every start** (on by default) patches main.dol (`0x8000D918` → `nop`) so the list
+  shows without holding R. Untick it to keep the built-in list as the default.
+- Checked against the real 1.02 main.dol (decode, art, patch read-back; the patch itself under emulation). Not
+  yet built from a real 1.02 disc or booted.
+
+**3.00 Wii Remote shortcuts (v1.11.0).** 3.00 contains a button check that ships switched off. Tick **3.00: Wii
+Remote shortcuts** and holding these on Wii Remote 1 for about 1.5 s, from anywhere in the menu, boots a bank:
+- − + 1 + 2 (default bank 20);
+- − + 1 (default bank 21);
+- − + 2 (default bank 22).
+
+You can choose the three banks (2–28). It's a five-word main.dol patch (`remotekeys.py`). It was checked frame
+by frame under emulation, stock and patched; not yet on a unit. Standalone:
+`python3 remotekeys.py main.dol out.dol --banks 20,21,22`.
 
 **config.txt check (v1.10.0).** `menucfg.py` is a byte-for-byte copy of each menu's config.txt loader (1.01
 `0x80009BE0`, 2.00 `0x8000CD68`, 3.00 `0x80009BE0`, 4.02 `0x8000A3F4`). It agrees with the real main.dol code, run under

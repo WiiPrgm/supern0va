@@ -11,7 +11,8 @@ config.txt rules per menu (see FORMAT.md "Menus"; menucfg.py copies each menu's 
               a box and boots that bank. Dual-layer games aren't allowed: these menus number banks by position,
               which doesn't handle a game that takes two banks.
   3.00:       "N Name" lines; dual-layer games just leave out bank N+1.
-  1.02 has no config.txt; 4.02 lists games from the drive itself (nothing to build).
+  1.02 has no config.txt: its list goes into the hidden drive mode (drivemode.py); 4.02 lists games from the drive
+  itself (nothing to build).
 """
 import contextlib, hashlib, io, os, re, shutil, sys, tempfile
 from . import hdd, menucfg, menurepack as mr, write as bw
@@ -24,7 +25,9 @@ DOL_MD5 = {
     "686f4f79792c647bacf8b55401060156": "1.02",
     "6de21f38628dec9d205fa3158a21271f": "4.02",
 }
-SUPPORTED = ("1.01", "2.00", "3.00")
+SUPPORTED = ("1.01", "2.00", "3.00")   # menus with a config.txt game list
+DRIVE = ("1.02",)                     # list goes into the menu's hidden drive mode (drivemode.py)
+BUILDABLE = SUPPORTED + DRIVE
 CHANNELS = ("1.01", "3.00")        # menus with channel (WAD) entries
 DUAL_LAYER = ("3.00",)              # menus whose config.txt handles dual-layer games (bank numbers, not positions)
 TITLE_TYPES = {1: "downloaded channel (WiiWare, Homebrew Channel, Internet Channel)",
@@ -192,9 +195,16 @@ def read_menu(plain, log=print):
     elif text:
         splash, toks = mr.config_games(text)
         games = [(i + 2, t) for i, t in enumerate(toks)]
+    esrb_table = []
+    if v == "1.02":
+        from . import drivemode
+        if drivemode.always_state(dol):
+            esrb_table, boxes = drivemode.tables(dol)
+            if not games:
+                games = [(i + 2, boxes[i][4:-4]) for i in range(23)]   # what normal mode shows (23 boxes)
     on_disc = sorted(x[7:-4] for x in orig if x.lower().startswith("splash_") and x.lower().endswith(".tpl"))
     return {"version": v, "config": text, "files": names, "splash": splash, "games": games, "problems": issues,
-            "splash_files": on_disc}
+            "splash_files": on_disc, "esrb_table": esrb_table}
 
 
 def open_menu(src, log=print, progress=None, cancelled=None):
@@ -235,7 +245,7 @@ def layout(version, rows):
     rows = sorted(rows, key=lambda r: r["bank"])
     dl = [r["name"] for r in rows if r["dl"]]
     if dl and version not in DUAL_LAYER:
-        raise Abort("menu %s can't take dual-layer games (%s): it numbers banks by position in config.txt, which "
+        raise Abort("menu %s can't take dual-layer games (%s): it boots bank = position in the list + 2, which "
                     "doesn't handle a game that takes two banks. Remove them, or use a 3.00 menu." % (version, ", ".join(dl)))
     for r in rows:
         p = menucfg.name_problem(r["name"] or "")
@@ -271,12 +281,54 @@ def layout(version, rows):
         while pos < r["bank"]:
             why = used.get(pos, "")
             out.append((pos, FILLER, "filler"))
-            warn.append("bank %d: filler entry (%s), because %s counts banks by position; its box boots bank %d "
-                        "(a channel entry placed there would fill it instead)" % (pos, why or "empty bank", version, pos))
+            warn.append("bank %d: filler entry (%s), because %s counts banks by position; its box boots bank %d%s" % (
+                pos, why or "empty bank", version, pos,
+                "" if version in DRIVE else " (a channel entry placed there would fill it instead)"))
             pos += 1
         out.append((r["bank"], r["name"], "game"))
         pos = r["bank"] + 1
+    if version in DRIVE:
+        from . import drivemode
+        if 2 <= len(out) <= 6:
+            while len(out) < 7:
+                out.append((pos, FILLER, "filler"))
+                pos += 1
+            warn.append("1.02 repeats the boxes of a 2-6 game list to fill its carousel, and a repeated box boots "
+                        "the bank of its position, not its game, so the list was padded to 7 with filler boxes "
+                        "(banks up to %d)" % (pos - 1))
+        if len(out) > drivemode.MAX_ENTRIES:
+            raise Abort("menu 1.02 takes at most %d boxes (%d here): past that its rating-screen table is empty "
+                        "and selecting the box hangs the menu" % (drivemode.MAX_ENTRIES, len(out)))
     return out, warn
+
+
+def drive_preview(entries, rows, menu):
+    """Text for the preview pane: what a 1.02 drive-mode build will hold."""
+    from . import drivemode
+    by_name = {r["name"]: r for r in rows}
+    files = (menu or {}).get("files") or set()
+    esrb = (menu or {}).get("esrb_table") or []
+    out = ["1.02 drive mode (no config.txt): records in display order", "",
+           "pos bank  game                  box art                 rating screen"]
+    for pos, (bank, name, kind) in enumerate(entries):
+        r = by_name.get(name) if kind != "filler" else None
+        if r and r.get("box"):
+            art = os.path.basename(r["box"])
+        elif kind != "filler" and ("box_%s.tpl" % name.lower()) in files:
+            art = "BOX_%s.tpl" % name
+        else:
+            art = "unknowngame.tpl"
+        fixed = esrb[pos] if pos < len(esrb) else "ESRB table entry %d" % pos
+        own = "esrb_%s.tpl" % name.lower()
+        if r and r.get("rating"):
+            rat = "%s -> %s" % (os.path.basename(r["rating"]), fixed)
+        elif kind != "filler" and own in files and own != fixed.lower():
+            rat = "ESRB_%s.tpl (disc) -> %s" % (name, fixed)
+        else:
+            rat = fixed
+        out.append("%3d %4d  %-20s  %-22s  %s" % (pos, bank, (name if kind != "filler" else "(filler)")[:20], art[:22], rat))
+    out += ["", "Database: partition 0x%X, box art: 0x%X + record x 8 MiB." % (drivemode.DB_OFF, drivemode.ART_OFF)]
+    return "\n".join(out)
 
 
 def make_config(version, entries, base_text="", comment=None, splash=None, warn=None):
@@ -297,6 +349,116 @@ def disc_splash(menu):
     return (menu.get("splash_files") or [])[:1] if menu else []
 
 
+def _build_drive(plain, out, title, menu, entries, rows, warn, tmp, keep_iso, always, log, progress):
+    """1.02: database + box art into the partition, rating screens over the fixed-table ESRB_ files, optional
+    always-on patch; then check what was written and build the bank."""
+    from . import drivemode
+    by_name = {r["name"]: r for r in rows}
+    with _guard(log):
+        d = mr.Disc(plain, "r+b")
+        dol = d.read_path("sys/main.dol")
+        if drivemode.always_state(dol) is None:
+            raise Abort("main.dol isn't the stock 1.02 menu, so the drive-mode addresses can't be trusted")
+        esrb = drivemode.tables(dol)[0]
+        puts, slots, no_art, no_rating = [], [], [], []
+        taken = {}                                        # ESRB file -> position that set it
+
+        def put_rating(pos, data, what):
+            k = esrb[pos].lower()
+            if k in taken:
+                warn.append("positions %d and %d share %s (1.02's table lists it twice), so position %d shows "
+                            "position %d's rating screen" % (taken[k], pos, esrb[pos], pos, taken[k]))
+                return
+            taken[k] = pos
+            tp = os.path.join(tmp, "rating_%d.tpl" % pos)
+            with open(tp, "wb") as f:
+                f.write(data)
+            puts.append((esrb[pos], tp, "put"))
+            if what:
+                log("[menu]   position %d: %s copied over %s (1.02 picks rating screens by position)" % (pos, what, esrb[pos]))
+        for pos, (bank, name, kind) in enumerate(entries):
+            r = by_name.get(name) if kind != "filler" else None
+            if r and r.get("rating"):
+                put_rating(pos, bw.load_art(r["rating"], "rating"), None)
+            elif kind != "filler":
+                _, own, _ = mr.find(d.root, "ESRB_%s.tpl" % name)
+                if own is not None and own.name.lower() == esrb[pos].lower():
+                    taken.setdefault(esrb[pos].lower(), pos)      # already the right file for this position
+                elif own is not None:
+                    put_rating(pos, d.read(own.offset, own.size), own.name)
+                else:
+                    no_rating.append("%s shows %s" % (name, esrb[pos]))
+            art = None
+            if r and r.get("box"):
+                try:
+                    art = drivemode.art_slot(bw.load_art(r["box"], "box"))
+                except ValueError as e:
+                    raise Abort("%s box art: %s" % (name, e))
+            elif kind != "filler":
+                _, node, _ = mr.find(d.root, "BOX_%s.tpl" % name)
+                if node is not None:
+                    try:
+                        art = drivemode.art_slot(d.read(node.offset, node.size))
+                    except ValueError:
+                        art = None
+            if art is None:
+                if kind != "filler":
+                    no_art.append(name)
+                art = bytes(drivemode.ART_LEN)                    # no TPL -> unknowngame.tpl
+            slots.append((drivemode.ART_OFF + pos * drivemode.ART_STRIDE, art))
+        ranges, used_end, report = mr.plan(d, puts, [])
+        for line in report:
+            log("[menu]   " + line)
+        db = drivemode.build_db([n for b, n, k in entries])
+        ranges.append((drivemode.DB_OFF, drivemode.db_encode(db)))
+        ranges += slots
+        end = drivemode.ART_OFF + len(entries) * drivemode.ART_STRIDE
+        if end > d.w.nclusters * mr.CD:
+            raise Abort("this 1.02 disc's partition is too small for the drive-mode area (needs 0x%X bytes)" % end)
+        if always:
+            o, w = drivemode.always_patch(dol)
+            ranges.append((d.dol_off + o, w))
+            log("[menu] main.dol patched: the drive-mode list shows at every start (no need to hold R)")
+        else:
+            warn.append("to see this list, hold R on GameCube controller 1 from power-on until the menu starts; "
+                        "without it 1.02 shows its built-in list")
+        log("[menu] menu 1.02 drive mode: %d entries, database at 0x%X, %d box-art slot(s), %d rating screen(s) "
+            "replaced" % (len(entries), drivemode.DB_OFF, len(slots), len(puts)))
+        groups, old_n, new_n, csize = d.w.apply(ranges, max(used_end, end))
+        d.f.close()
+        log("[menu] re-hashed %d group(s), TMD re-signed (debug)" % len(groups))
+        dd = mr.Disc(plain)
+        try:
+            got = drivemode.db_decode(dd.read(drivemode.DB_OFF, drivemode.DB_LEN))
+            order = drivemode.display_order(got)
+            names = [got[i * drivemode.REC:i * drivemode.REC + 32].split(b"\0")[0].decode("latin-1") for i in order]
+            if names != [n.encode("latin-1", "replace")[:31].decode("latin-1") for b, n, k in entries]:
+                raise Abort("internal error: the menu would decode a different list from the written database")
+            for pos, (bank, name, kind) in enumerate(entries):
+                head = dd.read(drivemode.ART_OFF + pos * drivemode.ART_STRIDE, 4)
+                if (head == drivemode.TPL_MAGIC) != (name not in no_art and kind != "filler"):
+                    raise Abort("internal error: box-art slot %d doesn't read back as written" % pos)
+            if drivemode.always_state(dd.read_path("sys/main.dol")) != ("patched" if always else "stock"):
+                raise Abort("internal error: main.dol patch didn't read back")
+            log("[menu] checked: the menu decodes %d entries in the right order; box art and main.dol read back" % len(names))
+        finally:
+            _close(dd)
+    if no_art:
+        warn.append("no box art for %s: 1.02 shows unknowngame.tpl for them" % ", ".join(no_art))
+    if no_rating:
+        warn.append("no rating screen given, so 1.02 uses its fixed table by position: " + "; ".join(no_rating))
+    if puts and not always:
+        warn.append("the replaced ESRB_ files also change the rating screens of 1.02's built-in list")
+    grvl, irvl, _ = bw.build(plain, out, title, 1, log=log, progress=progress)
+    if keep_iso:
+        os.replace(plain, keep_iso)
+        log("[menu] plain menu ISO kept: %s (boot it in Dolphin, holding R on GameCube pad 1 unless the always-on "
+            "patch was used)" % keep_iso)
+    for w in warn:
+        log("[menu] note: " + w)
+    return grvl, irvl, warn
+
+
 def filler_tpls(tmpdir):
     """Plain dark box and rating images for filler entries."""
     from PIL import Image, ImageDraw
@@ -313,12 +475,16 @@ def filler_tpls(tmpdir):
 
 # ------------------------------------------------------------------ build
 def build_menu(src, info, out, version, rows, title, base_text="", log=print, progress=None, cancelled=None,
-               keep_iso=None):
+               keep_iso=None, shortcuts=None, always_drive=True):
     """Make OUT (.grvl) + .irvl for bank 1. rows: [{'bank','name','dl','box','rating'}]; box/rating = image/TPL
     path, or None to keep the disc's BOX_/ESRB_<name>.tpl. Returns (grvl, irvl, warnings).
-    keep_iso: also keep the rebuilt plain (debug-signed) menu ISO at this path, e.g. to boot it in Dolphin."""
-    if version not in SUPPORTED:
-        raise Abort("menu %s has no game list to build (only 1.01, 2.00 and 3.00 do)" % version)
+    keep_iso: also keep the rebuilt plain (debug-signed) menu ISO at this path, e.g. to boot it in Dolphin.
+    shortcuts: 3.00 only, {'-+12','-+1','-+2'} -> bank: switch on the menu's own Wii Remote shortcuts (remotekeys).
+    always_drive: 1.02 only: patch main.dol so the drive-mode list shows without holding R."""
+    if version not in BUILDABLE:
+        raise Abort("menu %s has no game list to build (only 1.01, 1.02, 2.00 and 3.00 do)" % version)
+    if shortcuts is not None and version != "3.00":
+        raise Abort("the Wii Remote shortcuts exist only in the 3.00 menu")
     entries, warn = layout(version, rows)
     outdir = os.path.dirname(os.path.abspath(out))
     need = (3 if keep_iso else 2) * hdd.DISC_SIZE
@@ -329,6 +495,11 @@ def build_menu(src, info, out, version, rows, title, base_text="", log=print, pr
     try:
         make_plain(src, info, plain, log, progress, cancelled)
         menu = read_menu(plain, log)
+        if (menu["version"] == "1.02") != (version == "1.02"):
+            raise Abort("this disc is menu %s but %s was chosen: 1.02 ignores config.txt and only 1.02 has the drive "
+                        "mode, so the two can't be mixed" % (menu["version"], version))
+        if version in DRIVE:
+            return _build_drive(plain, out, title, menu, entries, rows, warn, tmp, keep_iso, always_drive, log, progress)
         puts, missing = [], []
         cfg = os.path.join(tmp, "config.txt")
         with open(cfg, "w", encoding="latin-1", newline="\r\n") as f:
@@ -371,6 +542,17 @@ def build_menu(src, info, out, version, rows, title, base_text="", log=print, pr
                 ranges.append((d.dol_off + fo, code))
                 log("[menu] main.dol patched so channel entries can launch title types %s (not only 00010001)" %
                     ", ".join("0001000%X" % t for t in sorted(types)))
+            if shortcuts is not None:
+                from . import remotekeys
+                try:
+                    edits, want = remotekeys.patch_for(d.read_path("sys/main.dol"), shortcuts)
+                except ValueError as e:
+                    raise Abort(str(e))
+                ranges += [(d.dol_off + fo, w) for fo, w in edits]
+                log("[menu] main.dol patched: Wii Remote 1 shortcuts on (hold 1.5 s): %s" % remotekeys.describe(want))
+                for k, b in want.items():
+                    if not any(bk == b for bk, n, kind in entries if kind != "filler"):
+                        warn.append("shortcut %s boots bank %d, which isn't in the list" % (remotekeys.LABELS[k], b))
             if used_end > d.w.nclusters * mr.CD:
                 end_raw = d.w._raw(-(-used_end // mr.CD))
                 if end_raw > os.path.getsize(plain):

@@ -19,14 +19,14 @@ class MenuArtPage(Page):
         top = Card(pad=20, spacing=10)
         top.lay.addWidget(section("Menu disc"))
         form = QFormLayout(); form.setSpacing(10)
-        self.src = QLineEdit(); self.src.setPlaceholderText("Menu 1.01, 2.00 or 3.00: debug-signed ISO, scrambled rip or .grvl")
+        self.src = QLineEdit(); self.src.setPlaceholderText("Menu 1.01, 1.02, 2.00 or 3.00: debug-signed ISO, scrambled rip or .grvl")
         r = QHBoxLayout(); r.addWidget(self.src, 1); r.addWidget(self._browse(self.src, "Menu discs (*.iso *.img *.grvl *.bank);;All files (*)"))
         r.addWidget(action_button("Open", "menu.open_disc", registry))
         form.addRow("Source", r)
         self.key = QLineEdit(); self.key.setPlaceholderText("debug_common_key.bin (16 bytes, not included)")
         k = QHBoxLayout(); k.addWidget(self.key, 1); k.addWidget(self._browse(self.key, "Key (*.bin);;All files (*)"))
         form.addRow("Debug common key", k)
-        self.version = QComboBox(); self.version.addItems(["1.01", "2.00", "3.00"])
+        self.version = QComboBox(); self.version.addItems(["1.01", "1.02", "2.00", "3.00"])
         self.version.currentTextChanged.connect(self.refresh_preview)
         self.info = QLabel("–"); self.info.setObjectName("Muted"); self.info.setWordWrap(True)
         v = QHBoxLayout(); v.addWidget(self.version); v.addWidget(self.info, 1)
@@ -70,8 +70,10 @@ class MenuArtPage(Page):
         row.addWidget(games, 3)
 
         prev = Card(pad=16, spacing=8)
-        prev.lay.addWidget(section("config.txt preview"))
+        self.preview_title = section("config.txt preview")
+        prev.lay.addWidget(self.preview_title)
         self.preview = QPlainTextEdit(); self.preview.setObjectName("Log"); self.preview.setReadOnly(True)
+        self.preview.setLineWrapMode(QPlainTextEdit.NoWrap)
         prev.lay.addWidget(self.preview, 1)
         self.warn = QLabel(""); self.warn.setObjectName("Muted"); self.warn.setWordWrap(True)
         prev.lay.addWidget(self.warn)
@@ -85,16 +87,55 @@ class MenuArtPage(Page):
         b.addWidget(self.keep_iso)
         b.addStretch(1)
         self.lay.addLayout(b)
+        k = QHBoxLayout()
+        self.shortcuts = QCheckBox("3.00: Wii Remote shortcuts (hold for 1.5 s)")
+        self.shortcuts.setToolTip("Switches on 3.00's own button check, which ships switched off (main.dol patch). "
+                                  "Holding the buttons on Wii Remote 1 boots that bank from anywhere in the menu.")
+        k.addWidget(self.shortcuts)
+        self.sc_banks = {}
+        from ..backend import remotekeys
+        for key in remotekeys.LADDER:
+            k.addWidget(QLabel(remotekeys.LABELS[key] + " → bank"))
+            sp = QSpinBox(); sp.setRange(*remotekeys.BANKS); sp.setValue(remotekeys.DEFAULT[key])
+            self.sc_banks[key] = sp
+            k.addWidget(sp)
+        self.always_drive = QCheckBox("1.02: show this list at every start (no need to hold R)")
+        self.always_drive.setChecked(True)
+        self.always_drive.setToolTip("1.02 keeps its built-in list unless R on GameCube controller 1 is held at power-on. "
+                                     "This patches main.dol so its drive-mode list (the one built here) always shows.")
+        k.addWidget(self.always_drive)
+        k.addStretch(1)
+        self.lay.addLayout(k)
+        self.shortcuts.toggled.connect(self._shortcuts_enable)
+        self.version.currentTextChanged.connect(self._shortcuts_enable)
+        self._shortcuts_enable()
         self.lay.addWidget(muted("1.01 and 2.00 boot bank = position in the list + 2, so gaps get a filler box, and they "
                                  "can't take dual-layer games. 3.00 uses the bank numbers as given and skips a dual-layer "
                                  "game's second bank. The board boots banks 2-28 only. 4.02 needs no list: it reads the "
                                  "games from the drive. Every config.txt built here is checked with a byte-for-byte copy "
-                                 "of the menu's own loader before it goes on the disc."))
+                                 "of the menu's own loader before it goes on the disc. 1.02 has no config.txt: the list "
+                                 "goes into its hidden drive mode (box art from the list, rating screens over the files of "
+                                 "its fixed table, boot = position + 2)."))
         self.menu = None            # read_menu() result
         self.menu_info = None       # write.inspect() of the source
         self._fill_key()
 
     # ---- helpers
+    def _shortcuts_enable(self, *_):
+        self.always_drive.setEnabled(self.version.currentText() == "1.02")
+        ok = self.version.currentText() == "3.00"
+        self.shortcuts.setEnabled(ok)
+        if not ok:
+            self.shortcuts.setChecked(False)
+        for sp in self.sc_banks.values():
+            sp.setEnabled(ok and self.shortcuts.isChecked())
+
+    def shortcut_banks(self):
+        """{'-+12','-+1','-+2'} -> bank, or None when the option is off."""
+        if not (self.shortcuts.isEnabled() and self.shortcuts.isChecked()):
+            return None
+        return {k: sp.value() for k, sp in self.sc_banks.items()}
+
     def _browse(self, edit, filt):
         btn = QPushButton("Browse…")
 
@@ -225,9 +266,14 @@ class MenuArtPage(Page):
         self.table.blockSignals(False)
         try:
             entries, warn = bm.layout(self.version.currentText(), self.rows())
-            text = bm.make_config(self.version.currentText(), entries, self.menu["config"] if self.menu else "",
-                                  "built by supern0va", splash=bm.disc_splash(self.menu) or ["NintendoRacetrack"],
-                                  warn=warn)
+            drive = self.version.currentText() in bm.DRIVE
+            self.preview_title.setText("1.02 drive-mode list" if drive else "config.txt preview")
+            if drive:
+                text = bm.drive_preview(entries, self.rows(), self.menu)
+            else:
+                text = bm.make_config(self.version.currentText(), entries, self.menu["config"] if self.menu else "",
+                                      "built by supern0va", splash=bm.disc_splash(self.menu) or ["NintendoRacetrack"],
+                                      warn=warn)
             missing = [r["name"] for r in self.rows() if not r["box"] and self.menu and
                        ("box_%s.tpl" % r["name"]).lower() not in self.menu["files"]]
             if missing:

@@ -1028,7 +1028,12 @@ def menu_open_disc(win):
         pg.menu_info, pg.menu = info, menu
         v = menu["version"]
         kind = {"iso_debug": "plain ISO", "iso_retail": "retail ISO", "bank": ".grvl", "enc_disc": "scrambled rip", "enc_nopad": "scrambled rip"}[info["kind"]]
-        if v in bm.SUPPORTED:
+        if v in bm.DRIVE:
+            pg.version.setCurrentText(v)
+            pg.info.setText("Detected menu 1.02 (%s): no config.txt. The list below is its built-in one (%d boxes); a "
+                            "build puts your list into its hidden drive mode. %d BOX_ files on the disc" % (
+                kind, len(menu["games"]), sum(1 for f in menu["files"] if f.startswith("box_"))))
+        elif v in bm.SUPPORTED:
             pg.version.setCurrentText(v)
             pg.info.setText("Detected menu %s (%s), %d game(s) in its config.txt, %d BOX_ files on the disc" % (
                 v, kind, len(menu["games"]), sum(1 for f in menu["files"] if f.startswith("box_"))))
@@ -1168,7 +1173,7 @@ def menu_rebuild(win):
     from .backend import menu as bm, wiidisc
     pg = _menu_page(win)
     _need_menu(pg)
-    if pg.menu["version"] not in bm.SUPPORTED:
+    if pg.menu["version"] not in bm.BUILDABLE:
         raise RuntimeError("menu %s has no game list to rebuild" % pg.menu["version"])
     key = pg.key.text().strip()
     if not key or not os.path.isfile(key) or os.path.getsize(key) != 16:
@@ -1198,11 +1203,13 @@ def menu_rebuild(win):
     wiidisc.COMMON_KEY_PATH = key
     info, cfg = pg.menu_info, pg.menu["config"]
     keep = os.path.splitext(out)[0] + " (plain).iso" if pg.keep_iso.isChecked() else None
+    shortcuts = pg.shortcut_banks()
+    always_drive = pg.always_drive.isChecked()
 
     def work(job):
         return bm.build_menu(src, info, out, version, rows, title, cfg, log=job.message.emit,
                              progress=lambda d, t, l: job.progress.emit(d, t, l), cancelled=lambda: job.cancel,
-                             keep_iso=keep)
+                             keep_iso=keep, shortcuts=shortcuts, always_drive=always_drive)
 
     def done(res):
         grvl, irvl, warn = res
